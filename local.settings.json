@@ -1,0 +1,18 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FUNCTIONS_WORKER_RUNTIME": "python",
+    "AzureCosmosDBConnectionString": "AccountEndpoint=TOCOMPLETE",
+    "DatabaseName": "quiplashvj2627",
+    "PlayerContainerName": "Player",
+    "PromptContainerName": "Prompt",
+    "TranslationKey": "YOUR_TRANSLATION_KEY",
+    "TranslationEndpoint": "https://api.cognitive.microsofttranslator.com",
+    "TranslationLocation": "TRANSLATION LOCATION e.g. germanywestcentral",
+    "ContentSafetyKey": "YOUR_CONTENT_SAFETY_KEY",
+    "ContentSafetyEndpoint": "YOUR_CONTENT_SAFETY_ENDPOINT",
+    "DeploymentURL": "DEPLOYMENT_URL",
+    "FunctionAppKey": "APP_KEY"
+  }
+}
