@@ -6,7 +6,7 @@ import uuid
 
 import os
 from azure.cosmos import CosmosClient
-from azure.cosmos.exceptions import CosmosHttpResponseError
+from azure.cosmos.exceptions import CosmosHttpResponseError, CosmosResourceNotFoundError
 from pydantic import ValidationError
 
 from utils.Player import Player
@@ -111,5 +111,58 @@ def login_player(req: HttpRequest) -> HttpResponse:
 
     if player is None:
         return response(False, "Username or password incorrect.")
+
+    return response(True, "OK")
+
+@app.route("player/update", methods=["put"])
+def update_player(req: HttpRequest) -> HttpResponse:
+    try:
+        data = req.get_json()
+    except ValueError:
+        return response(False, "Invalid request", 400)
+
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("username"), str)
+        or type(data.get("add_to_games_played")) is not int
+        or type(data.get("add_to_score")) is not int
+    ):
+        return response(False, "Invalid request", 400)
+
+    if data["add_to_games_played"] < 0 or data["add_to_score"] < 0:
+        return response(False, "Invalid scores.")
+
+    try:
+        player_id = next(iter(player_container.query_items(
+            query="SELECT TOP 1 VALUE c.id FROM c WHERE LOWER(c.username) = @username",
+            parameters=[
+                {"name": "@username", "value": data["username"].lower()}
+            ],
+            enable_cross_partition_query=True
+        )), None)
+        if player_id is None:
+            return response(False, "Player does not exist.")
+
+        player_container.patch_item(
+            item=player_id,
+            partition_key=player_id,
+            patch_operations=[
+                {
+                    "op": "incr",
+                    "path": "/games_played",
+                    "value": data["add_to_games_played"]
+                },
+                {
+                    "op": "incr",
+                    "path": "/total_score",
+                    "value": data["add_to_score"]
+                }
+            ]
+        )
+    except CosmosResourceNotFoundError:
+        return response(False, "Player does not exist.")
+    except CosmosHttpResponseError:
+        logging.exception("Cosmos DB error while updating player")
+        return response(False, "Server error", 500)
 
     return response(True, "OK")
