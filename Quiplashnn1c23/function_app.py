@@ -81,3 +81,35 @@ def register_player(req: HttpRequest) -> HttpResponse:
         return response(False, "Server error", 500)
 
     return response(True, "OK")
+
+@app.route("player/login", methods=["post"])
+def login_player(req: HttpRequest) -> HttpResponse:
+    try:
+        data = req.get_json()
+    except ValueError:
+        return response(False, "Invalid request", 400)
+
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("username"), str)
+        or not isinstance(data.get("password"), str)
+    ):
+        return response(False, "Invalid request", 400)
+
+    try:
+        player = next(iter(player_container.query_items(
+            query="SELECT TOP 1 VALUE c.id FROM c WHERE LOWER(c.username) = @username AND c.password = @password",
+            parameters=[
+                {"name": "@username", "value": data["username"].lower()},
+                {"name": "@password", "value": data["password"]}
+            ],
+            enable_cross_partition_query=True
+        )), None)
+    except CosmosHttpResponseError:
+        logging.exception("Cosmos DB error while logging in player")
+        return response(False, "Server error", 500)
+
+    if player is None:
+        return response(False, "Username or password incorrect.")
+
+    return response(True, "OK")
