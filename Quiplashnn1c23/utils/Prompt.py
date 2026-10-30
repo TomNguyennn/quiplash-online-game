@@ -1,0 +1,50 @@
+from typing import Annotated
+
+from pydantic import BaseModel, Field, field_validator
+
+
+PromptText = Annotated[str, Field(min_length=20, max_length=100)]
+PromptTag = Annotated[str, Field(min_length=2, max_length=10)]
+
+
+class PromptCreateInput(BaseModel):
+    text: PromptText
+    username: str
+    tags: list[PromptTag] = Field(min_length=1)
+
+    @field_validator("tags")
+    @classmethod
+    def deduplicate_tags(cls, tags):
+        unique_tags = []
+        seen_tags = set()
+        for tag in tags:
+            normalized_tag = tag.casefold()
+            if normalized_tag not in seen_tags:
+                seen_tags.add(normalized_tag)
+                unique_tags.append(tag)
+        return unique_tags
+
+
+class PromptModerateInput(BaseModel):
+    prompt_ids: list[str] = Field(alias="prompt-ids")
+
+
+class PromptDeleteInput(BaseModel):
+    username: str
+
+
+class PromptFilterInput(BaseModel):
+    players: list[str]
+    tag_list: list[str]
+
+
+class TextEntry(BaseModel):
+    language: str
+    text: str
+
+
+class Prompt(BaseModel):
+    id: str
+    username: str
+    texts: list[TextEntry]
+    tags: list[PromptTag] = Field(min_length=1)
