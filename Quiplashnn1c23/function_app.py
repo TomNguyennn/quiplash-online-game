@@ -2,6 +2,7 @@ import azure.functions as func
 import json
 import logging
 import requests
+from typing import cast
 from azure.functions import HttpRequest, HttpResponse
 import uuid
 
@@ -17,6 +18,7 @@ from utils.Prompt import (
     PromptDeleteInput,
     PromptFilterInput,
     PromptModerateInput,
+    TextEntry,
 )
 
 SUPPORTED_LANGUAGES = ("en", "cy", "es", "ta", "zh-Hans", "ar")
@@ -24,7 +26,7 @@ SUPPORTED_LANGUAGES = ("en", "cy", "es", "ta", "zh-Hans", "ar")
 quiplash_db = CosmosClient.from_connection_string(os.environ["AzureCosmosDBConnectionString"])
 quiplash_db_proxy = quiplash_db.get_database_client(os.environ["DatabaseName"])
 player_container = quiplash_db_proxy.get_container_client(os.environ["PlayerContainerName"])
-prompt_container = quiplash_db_proxy.get_container_client(os.environ["PromptsContainerName"])
+prompt_container = quiplash_db_proxy.get_container_client(os.environ["PromptContainerName"])
 
 app = func.FunctionApp()
 
@@ -65,11 +67,7 @@ def translate_prompt(text: str):
         "Content-type": "application/json",
         "X-ClientTraceId": str(uuid.uuid4())
     }
-    location = os.environ.get("TranslationLocation") or os.environ.get(
-        "TranslationRegion"
-    )
-    if location:
-        headers["Ocp-Apim-Subscription-Region"] = location
+    headers["Ocp-Apim-Subscription-Region"] = os.environ["TranslationLocation"]
 
     result = post_json(
         f"{endpoint}?api-version=2026-06-06",
@@ -89,7 +87,6 @@ def translate_prompt(text: str):
 
 def moderate_text(text: str):
     endpoint = os.environ["ContentSafetyEndpoint"].rstrip("/")
-    key = os.environ.get("ContentSafetyKey") or os.environ["ContentSafteyKey"]
     return post_json(
         f"{endpoint}/contentsafety/text:analyze?api-version=2024-09-01",
         {
@@ -97,7 +94,7 @@ def moderate_text(text: str):
             "categories": ["Hate", "SelfHarm", "Sexual", "Violence"],
             "outputType": "FourSeverityLevels"
         },
-        {"Ocp-Apim-Subscription-Key": key}
+        {"Ocp-Apim-Subscription-Key": os.environ["ContentSafetyKey"]}
     )
 
 
@@ -207,13 +204,13 @@ def update_player(req: HttpRequest) -> HttpResponse:
         return response(False, "Invalid scores.")
 
     try:
-        player_id = next(iter(player_container.query_items(
+        player_id = cast(str | None, next(iter(player_container.query_items(
             query="SELECT TOP 1 VALUE c.id FROM c WHERE LOWER(c.username) = @username",
             parameters=[
                 {"name": "@username", "value": data["username"].lower()}
             ],
             enable_cross_partition_query=True
-        )), None)
+        )), None))
         if player_id is None:
             return response(False, "Player does not exist.")
 
@@ -279,13 +276,13 @@ def create_prompt(req: HttpRequest) -> HttpResponse:
         return response(False, "Invalid request", 400)
 
     try:
-        username = next(iter(player_container.query_items(
+        username = cast(str | None, next(iter(player_container.query_items(
             query="SELECT TOP 1 VALUE c.username FROM c WHERE LOWER(c.username) = @username",
             parameters=[
                 {"name": "@username", "value": prompt_input.username.lower()}
             ],
             enable_cross_partition_query=True
-        )), None)
+        )), None))
         if username is None:
             return response(False, "Player not found.", 404)
 
@@ -306,7 +303,10 @@ def create_prompt(req: HttpRequest) -> HttpResponse:
             id=str(uuid.uuid4()),
             username=username,
             texts=[
-                {"language": language, "text": translated_text[language]}
+                TextEntry(
+                    language=language,
+                    text=translated_text[language]
+                )
                 for language in SUPPORTED_LANGUAGES
             ],
             tags=prompt_input.tags
@@ -398,7 +398,7 @@ def delete_prompts(req: HttpRequest) -> HttpResponse:
         prompts = list(prompt_container.query_items(
             query="SELECT c.id, c.username FROM c WHERE LOWER(c.username) = @username",
             parameters=[
-                {"name": "@username", "value": username.lower()}
+                {"name": "@username", "value": prompt_input.username.lower()}
             ],
             enable_cross_partition_query=True
         ))

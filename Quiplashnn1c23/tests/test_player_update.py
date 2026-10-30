@@ -17,7 +17,7 @@ ENVIRONMENT = {
     "AzureCosmosDBConnectionString": "AccountEndpoint=https://example.com/;AccountKey=fake-key;",
     "DatabaseName": "quiplash",
     "PlayerContainerName": "player",
-    "PromptsContainerName": "prompt",
+    "PromptContainerName": "prompt",
 }
 
 with patch.dict(os.environ, ENVIRONMENT), patch(

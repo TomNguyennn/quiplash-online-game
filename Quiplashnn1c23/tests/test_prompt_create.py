@@ -16,7 +16,7 @@ ENVIRONMENT = {
     "AzureCosmosDBConnectionString": "AccountEndpoint=https://example.com/;AccountKey=fake-key;",
     "DatabaseName": "quiplash",
     "PlayerContainerName": "player",
-    "PromptsContainerName": "prompt",
+    "PromptContainerName": "prompt",
     "TranslationEndpoint": "https://api.cognitive.microsofttranslator.com",
     "TranslationKey": "translation-key",
     "TranslationLocation": "uksouth",

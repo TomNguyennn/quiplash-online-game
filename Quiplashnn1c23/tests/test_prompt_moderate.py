@@ -16,7 +16,7 @@ ENVIRONMENT = {
     "AzureCosmosDBConnectionString": "AccountEndpoint=https://example.com/;AccountKey=fake-key;",
     "DatabaseName": "quiplash",
     "PlayerContainerName": "player",
-    "PromptsContainerName": "prompt",
+    "PromptContainerName": "prompt",
     "ContentSafetyEndpoint": "https://safety.example.com",
     "ContentSafetyKey": "safety-key",
 }
