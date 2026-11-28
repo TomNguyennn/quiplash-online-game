@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat</title>
+  <style>
+    body { font: 1rem system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; }
+    #messages { list-style: none; padding: 0; height: 50vh; overflow-y: auto; border: 1px solid #aaa; border-radius: .5rem; }
+    #messages li { padding: .5rem .75rem; overflow-wrap: anywhere; }
+    #messages li:nth-child(even) { background: #f1f1f1; }
+    form { display: flex; gap: .5rem; flex-wrap: wrap; }
+    input, button { font: inherit; padding: .5rem; }
+    #message { flex: 1; min-width: 12rem; }
+  </style>
+</head>
+<body>
+  <h1>Chat</h1>
+  <p id="status" role="status">Connecting…</p>
+  <ul id="messages" aria-label="Messages" aria-live="polite"></ul>
+  <form id="chat-form">
+    <input id="name" aria-label="Your name" placeholder="Your name" maxlength="30" required>
+    <input id="message" aria-label="Message" placeholder="Message" maxlength="500" required autocomplete="off">
+    <button type="submit">Send</buttoen>
+  </form>
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/chat.js"></script>
+</body>
+</html>
