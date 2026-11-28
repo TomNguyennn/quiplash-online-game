@@ -1,39 +1,18 @@
+# Use NodeJS on flexible app engine
 runtime: nodejs
 env: flex
 
-
-
 runtime_config:
-  runtime_version: 24
-  
+  operating_system: "ubuntu22"
+  runtime_version: "20"
 
+# Only use one instance
+manual_scaling:
+  instances: 1
 
-# Service name (omit or keep "default" for your main app)
-service: default
+# Use low resources during development and testing
+resources:
+  cpu: 1
+  memory_gb: 0.5
+  disk_size_gb: 10
 
-# Optional: overrides "npm start" from package.json
-# entrypoint: node app.js
-
-# Instance size: F1 (256MB RAM, free-tier eligible), F2 (512MB), F4 (1GB)
-instance_class: F1
-
-automatic_scaling:
-  min_instances: 0
-  # Keep max_instances at 1 if storing game rooms in memory or using Socket.IO on Standard
-  max_instances: 1
-
-# Environment variables read via process.env.<NAME>
-env_variables:
-  NODE_ENV: "production"
-  # SESSION_SECRET: "your-secret-here"
-  # DATABASE_URL: "your-connection-string"
-
-# Route rules (uncomment the static block if serving a built Vue /dist folder)
-handlers:
-  # - url: /assets
-  #   static_dir: dist/assets
-  #   secure: always
-
-  - url: /.*
-    script: auto
-    secure: always
