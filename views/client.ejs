@@ -7,6 +7,27 @@
 
     <div id="game">
         <div v-if="connected">
+            <section aria-label="Player login">
+                <input v-model="username" class="form-control" placeholder="Username" aria-label="Username" minlength="5" maxlength="12">
+                <input v-model="password" type="password" class="form-control" placeholder="Password" aria-label="Password" minlength="8" maxlength="12">
+                <button @click="register()" type="button">Register</button>
+                <button @click="login()" type="button">Log in</button>
+                <p role="status">{{authMessage}}</p>
+            </section>
+            <section v-if="authenticated" aria-label="Lobby">
+                <h3>Lobby</h3>
+                <ul><li v-for="player in players" :key="player">{{player}}</li></ul>
+                <p>You are {{privateState.role}}<span v-if="game.admin === username"> (admin)</span></p>
+                <p>{{game.phase}} <span v-if="game.round">— round {{game.round}}</span></p>
+                <form @submit.prevent="submitPrompt"><input v-model="promptText" minlength="20" maxlength="100" placeholder="Suggest a prompt" required><input v-model="promptTags" placeholder="Tags, comma separated" required><button>Submit prompt</button></form>
+                <button v-if="game.admin === username && game.phase === 'lobby'" @click="startGame">Start game</button>
+                <section v-for="prompt in privateState.prompts" :key="prompt.id"><p>{{prompt.text}}</p><input v-model="answers[prompt.id]" maxlength="500"><button @click="submitAnswer(prompt.id)">Answer</button></section>
+                <section v-if="game.phase === 'voting' && game.prompt"><p>{{game.prompt.text}}</p><button v-for="answer in game.prompt.answers" :key="answer.id" @click="vote(answer.id)">{{answer.text}}</button></section>
+                <section v-if="game.phase === 'results' && game.prompt"><p>{{game.prompt.text}}</p><p v-for="answer in game.prompt.answers" :key="answer.id">{{answer.username}}: {{answer.text}}</p></section>
+                <p>Scores: {{game.scores}}</p>
+                <button v-if="game.admin === username && game.phase !== 'lobby'" @click="advance">Advance</button>
+                <p role="status">{{gameMessage}}</p>
+            </section>
             <%- include('chat'); -%>
         </div>
         <div v-else>

@@ -7,6 +7,12 @@
 
     <div id="game">
         <div v-if="connected">
+            <h3>Lobby</h3>
+            <ul><li v-for="player in players" :key="player">{{player}}</li></ul>
+            <h3>{{game.phase}} <span v-if="game.round">— round {{game.round}}</span></h3>
+            <p v-if="game.prompt">{{game.prompt.text}}</p>
+            <ol v-if="game.prompt"><li v-for="answer in game.prompt.answers" :key="answer.id">{{answer.text}} <span v-if="answer.username">— {{answer.username}}</span></li></ol>
+            <p>Scores: {{game.scores}}</p>
             <ul id="chat">
                 <li v-for="message in messages">{{message}}</li>
             </ul>

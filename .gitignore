@@ -2,7 +2,6 @@
 .python_packages
 __pycache__
 .venv
-Instructions_p2.md
 
 # Node build artifacts
 node_modules

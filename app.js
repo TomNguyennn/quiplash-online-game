@@ -1,5 +1,7 @@
 'use strict';
 
+require('dotenv').config();
+
 //Set up express
 const express = require('express');
 const app = express();
@@ -7,8 +9,8 @@ const app = express();
 //Setup socket.io
 const server = require('http').Server(app);
 const io = require('socket.io')(server);
+require('./server/main')(io);
 
-require('dotenv').config();
 
 //Setup static page handling
 app.set('view engine', 'ejs');
@@ -22,11 +24,6 @@ app.get('/', (req, res) => {
 app.get('/display', (req, res) => {
   res.render('display');
 });
-
-// URL of the backend API
-const BACKEND_ENDPOINT = process.env.BACKEND || 'http://localhost:8181';
-const AI_URL = process.env.AI_URL || 'https://openai.azure.com/';
-const AI_KEY = process.env.AI_KEY || 'A'; // Default value if not set
 
 //Start the server
 function startServer() {

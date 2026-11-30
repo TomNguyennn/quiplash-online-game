@@ -7,6 +7,14 @@ var app = new Vue({
         connected: false,
         messages: [],
         chatmessage: '',
+        username: '',
+        password: '',
+        authenticated: false,
+        players: [],
+        authMessage: '',
+        game: { phase: 'lobby', players: [], audience: [], scores: {} },
+        privateState: { role: '', prompts: [] },
+        promptText: '', promptTags: '', answers: {}, gameMessage: '',
     },
     mounted: function() {
         connect(); 
@@ -22,6 +30,28 @@ var app = new Vue({
             socket.emit('chat',this.chatmessage);
             this.chatmessage = '';
         },
+        register() {
+            socket.emit('auth:register', { username: this.username, password: this.password }, result => {
+                this.password = '';
+                this.authMessage = result.message;
+            });
+        },
+        login() {
+            socket.emit('auth:login', { username: this.username, password: this.password }, result => {
+                this.password = '';
+                this.authMessage = result.message;
+                if (result.ok) {
+                    this.authenticated = true;
+                }
+            });
+        },
+        submitPrompt() {
+            socket.emit('prompt:submit', { text: this.promptText, tags: this.promptTags.split(',').map(tag => tag.trim()).filter(Boolean) }, result => { this.gameMessage = result.message; if (result.ok) this.promptText = ''; });
+        },
+        startGame() { socket.emit('game:start', result => { this.gameMessage = result.message; }); },
+        submitAnswer(promptId) { socket.emit('answer:submit', { promptId, text: this.answers[promptId] }, result => { this.gameMessage = result.message; }); },
+        vote(answerer) { socket.emit('vote:submit', { promptId: this.game.prompt.id, answerer }, result => { this.gameMessage = result.message; }); },
+        advance() { socket.emit('game:advance', result => { this.gameMessage = result.message; }); },
     }
 });
 
@@ -44,12 +74,20 @@ function connect() {
     socket.on('disconnect', function() {
         alert('Disconnected');
         app.connected = false;
+        app.authenticated = false;
+        app.players = [];
     });
 
     //Handle incoming chat message
     socket.on('chat', function(message) {
         app.handleChat(message);
     });
+
+    socket.on('lobby:players', function(players) {
+        app.players = players;
+    });
+    socket.on('game:state', function(state) { app.game = state; app.players = state.players; });
+    socket.on('game:private', function(state) { app.privateState = state; });
 
 
 }
