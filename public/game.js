@@ -12,9 +12,14 @@ var app = new Vue({
         authenticated: false,
         players: [],
         authMessage: '',
-        game: { phase: 'lobby', players: [], audience: [], scores: {} },
+        game: { phase: 'lobby', players: [], audience: [], scores: {}, winners: [] },
         privateState: { role: '', prompts: [] },
         promptText: '', promptTags: '', answers: {}, gameMessage: '',
+    },
+    computed: {
+        sortedScores() {
+            return Object.fromEntries(Object.entries(this.game.scores || {}).sort((left, right) => right[1] - left[1]));
+        },
     },
     mounted: function() {
         connect(); 
@@ -33,23 +38,23 @@ var app = new Vue({
         register() {
             socket.emit('auth:register', { username: this.username, password: this.password }, result => {
                 this.password = '';
-                this.authMessage = result.message;
+                this.authMessage = result?.message || 'Registration failed.';
             });
         },
         login() {
             socket.emit('auth:login', { username: this.username, password: this.password }, result => {
                 this.password = '';
-                this.authMessage = result.message;
-                if (result.ok) {
+                this.authMessage = result?.message || 'Login failed.';
+                if (result?.ok) {
                     this.authenticated = true;
                 }
             });
         },
         submitPrompt() {
-            socket.emit('prompt:submit', { text: this.promptText, tags: this.promptTags.split(',').map(tag => tag.trim()).filter(Boolean) }, result => { this.gameMessage = result.message; if (result.ok) this.promptText = ''; });
+            socket.emit('prompt:submit', { text: this.promptText, tags: this.promptTags.split(',').map(tag => tag.trim()).filter(Boolean) }, result => { this.gameMessage = result?.message || 'Prompt submission failed.'; if (result?.ok) this.promptText = ''; });
         },
         startGame() { socket.emit('game:start', result => { this.gameMessage = result.message; }); },
-        submitAnswer(promptId) { socket.emit('answer:submit', { promptId, text: this.answers[promptId] }, result => { this.gameMessage = result.message; }); },
+        submitAnswer(promptId) { socket.emit('answer:submit', { promptId, text: this.answers[promptId] }, result => { this.gameMessage = result.message; if (result.ok) delete this.answers[promptId]; }); },
         vote(answerer) { socket.emit('vote:submit', { promptId: this.game.prompt.id, answerer }, result => { this.gameMessage = result.message; }); },
         advance() { socket.emit('game:advance', result => { this.gameMessage = result.message; }); },
     }

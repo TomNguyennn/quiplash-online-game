@@ -1,30 +1,388 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap');
+
+:root {
+    font-family: 'DM Sans', sans-serif;
+    color: #f4f2ff;
+    background: #11101a;
+    font-synthesis: none
+}
+
+* {
+    box-sizing: border-box
+}
+
 body {
-    background-image: url('/static/comp3207header.jpg');
-    background-size: cover;
-    background-repeat: no-repeat;
-    background-color: #acc5d0;
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(ellipse at 12% 0%, #35245c 0, transparent 42%), radial-gradient(ellipse at 90% 20%, #213d4e 0, transparent 34%), #11101a;
+    color: #f4f2ff
 }
-.title {
-    font-weight: bold;
-    font-size: 32px;
-    text-align: center;
-}
+
 .container {
-    background-color: rgba(255,255,255,0.8);
-    padding-bottom: 10px;
-    padding-top: 10px;
-    height: 100vh;
+    width: min(1120px, 100%);
+    height: auto;
+    min-height: 100vh;
+    margin: auto;
+    padding: 40px 24px;
+    background: transparent
 }
-#chat { 
-    list-style-type: none; 
-    margin: 0; 
-    padding: 0; 
+
+.game-shell {
+    max-width: 1080px;
+    margin: auto
+}
+
+.game-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 0 28px
+}
+
+.game-header h1,
+h2,
+h3,
+p {
+    margin-top: 0
+}
+
+.game-header h1,
+.phase-row h2,
+.card h2 {
+    font-family: 'Space Grotesk', sans-serif;
+    letter-spacing: -.04em
+}
+
+.game-header h1 {
+    font-size: clamp(2rem, 5vw, 3.3rem);
+    margin: 4px 0
+}
+
+.eyebrow {
+    font-size: .72rem;
+    letter-spacing: .15em;
+    font-weight: 700;
+    color: #a69acb;
+    margin: 0 0 8px;
+    text-transform: uppercase
+}
+
+.display-link {
+    color: #d8ccff;
+    text-decoration: none;
+    border: 1px solid #51466c;
+    padding: 10px 14px;
+    border-radius: 12px
+}
+
+.game-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 280px;
+    gap: 20px
+}
+
+.card {
+    background: rgba(28, 26, 41, .94);
+    border: 1px solid #373348;
+    border-radius: 20px;
+    padding: 26px;
+    box-shadow: 0 18px 60px #0003
+}
+
+.game-main {
+    min-height: 540px
+}
+
+.login-card {
+    max-width: 480px;
+    margin: 10vh auto
+}
+
+.login-card form,
+.prompt-form {
+    display: grid;
+    gap: 16px
+}
+
+label {
+    display: grid;
+    gap: 7px;
+    font-weight: 600;
+    font-size: .9rem
+}
+
+input,
+textarea {
+    width: 100%;
+    border: 1px solid #48445a;
+    border-radius: 10px;
+    padding: 12px 14px;
+    background: #171522;
+    color: #fff;
+    font: inherit
+}
+
+input:focus,
+textarea:focus {
+    outline: 2px solid #ad8cff;
+    border-color: transparent
+}
+
+.button {
+    border: 0;
+    border-radius: 10px;
+    padding: 11px 16px;
+    font: 600 .95rem 'DM Sans', sans-serif;
+    cursor: pointer
+}
+
+.button:disabled {
+    opacity: .45;
+    cursor: not-allowed
+}
+
+.primary {
+    background: #b89cff;
+    color: #211537
+}
+
+.secondary {
+    background: #302b40;
+    color: #eee9ff;
+    border: 1px solid #514b65
+}
+
+.button-row,
+.host-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 18px
+}
+
+.host-actions {
+    padding-top: 18px;
+    border-top: 1px solid #393547
+}
+
+.host-actions span,
+.muted {
+    color: #aaa5ba;
+    font-size: .88rem
+}
+
+.phase-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 18px;
+    border-bottom: 1px solid #393547
+}
+
+.phase-row h2 {
+    font-size: 1.7rem;
+    margin: 0;
+    text-transform: capitalize
+}
+
+.role-chip,
+.score-pill {
+    background: #302940;
+    color: #d9caff;
+    border-radius: 999px;
+    padding: 8px 12px;
+    font-size: .82rem
+}
+
+.intro {
+    color: #c2bed0;
+    line-height: 1.6;
+    margin: 20px 0
+}
+
+.prompt-form {
+    max-width: 580px
+}
+
+.task-card {
+    background: #211e2e;
+    border: 1px solid #403a50;
+    border-radius: 16px;
+    padding: 20px;
+    margin: 18px 0
+}
+
+.task-card h3 {
+    font: 600 1.35rem 'Space Grotesk', sans-serif;
+    line-height: 1.4
+}
+
+.task-card .button {
+    margin-top: 12px
+}
+
+.prompt-list textarea {
+    resize: vertical
+}
+
+.answer-choice {
+    display: block;
+    width: 100%;
+    margin: 12px 0;
+    padding: 18px;
+    text-align: left;
+    border-radius: 12px;
+    border: 1px solid #51476a;
+    background: #2a2539;
+    color: white;
+    font: 500 1rem 'DM Sans', sans-serif;
+    cursor: pointer
+}
+
+.answer-choice:hover:not(:disabled) {
+    border-color: #b89cff;
+    background: #342b48
+}
+
+.answer-choice:disabled {
+    opacity: .65;
+    cursor: not-allowed
+}
+
+.result-row,
+.score-row,
+.sidebar-scores>p:not(.eyebrow) {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    padding: 12px 0;
+    border-bottom: 1px solid #3b3649
+}
+
+.result-row p {
+    color: #c2bed0;
+    margin: 5px 0 0
+}
+
+.score-pill {
+    text-align: right;
+    white-space: nowrap
+}
+
+.score-pill b {
+    display: inline-block;
+    margin-top: 4px;
+    color: #fff
+}
+
+.score-row {
+    margin: 0
+}
+
+.winner-card {
+    background: linear-gradient(135deg, #392a58, #24223a);
+    padding: 24px;
+    border-radius: 16px;
+    margin-top: 22px
+}
+
+.winner-names {
+    font: 700 2rem 'Space Grotesk', sans-serif;
+    color: #d9caff
+}
+
+.sidebar {
+    height: max-content
+}
+
+.player-list {
+    padding-left: 22px
+}
+
+.player-list li {
+    padding: 8px 0;
+    color: #e8e4f3
+}
+
+.host-mark {
+    font-size: .65rem;
+    color: #b89cff;
+    margin-left: 8px;
+    letter-spacing: .1em
+}
+
+.sidebar-scores {
+    margin-top: 24px
+}
+
+.sidebar-scores>p:not(.eyebrow) {
+    margin: 0
+}
+
+.chat-box {
+    margin-top: 24px
+}
+
+.chat-box form {
+    display: flex;
+    gap: 8px
+}
+
+.chat-box .button {
+    flex: none
+}
+
+.status {
+    color: #cbb9ff;
+    min-height: 1.3em;
+    margin: 14px 0 0
+}
+
+#chat {
+    list-style: none;
+    margin: 12px 0 0;
+    padding: 0;
+    max-height: 180px;
     overflow: auto;
-    max-height: 80vh;
+    color: #d1ccdd
 }
-#chat li { 
-    padding: 5px 10px; 
+
+#chat li {
+    padding: 7px 0;
+    border-bottom: 1px solid #343041
 }
-#chat li:nth-child(odd) { 
-    background-color: rgba(0,0,0,0.2); 
+
+@media(max-width:760px) {
+    .container {
+        padding: 24px 14px
+    }
+
+    .game-header {
+        align-items: flex-start;
+        gap: 14px;
+        flex-direction: column
+    }
+
+    .game-layout {
+        grid-template-columns: 1fr
+    }
+
+    .game-main,
+    .sidebar {
+        padding: 20px
+    }
+
+    .phase-row {
+        align-items: flex-start;
+        gap: 12px
+    }
+
+    .role-chip {
+        white-space: nowrap
+    }
+
+    .button-row {
+        flex-wrap: wrap
+    }
 }

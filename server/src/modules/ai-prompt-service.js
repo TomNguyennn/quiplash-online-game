@@ -1,26 +1,32 @@
 'use strict';
 
+const { AzureOpenAI } = require('openai');
+
 async function generatePrompts(count) {
-  const url = process.env.AI_PROMPT_SERVICE_URL || 'http://127.0.0.1:8182/prompts';
-  let response;
   let data;
   try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ count }),
-      signal: AbortSignal.timeout(30000),
+    const client = new AzureOpenAI({
+      endpoint: process.env.AZURE_OPENAI_ENDPOINT,
+      apiKey: process.env.AZURE_OPENAI_API_KEY,
+      apiVersion: process.env.AZURE_OPENAI_API_VERSION,
+      timeout: 30000,
+      maxRetries: 0,
     });
-    data = await response.json();
+    const response = await client.chat.completions.create({
+      model: process.env.AZURE_OPENAI_MODEL,
+      messages: [
+        { role: 'system', content: 'You write clean, witty questions for a game where players compete to give the funniest answer. Return a JSON object with a prompts array.' },
+        { role: 'user', content: `Create ${count} fun questions using only general knowledge. Each question must be 20-100 characters.` },
+      ],
+      response_format: { type: 'json_object' },
+      max_completion_tokens: 16384,
+    });
+    data = JSON.parse(response.choices[0]?.message?.content || '');
   } catch (error) {
-    return { ok: false, statusCode: 502, message: `Prompt service request failed: ${error.message}`, prompts: [] };
-  }
-
-  if (!response.ok) {
-    return { ok: false, statusCode: response.status, message: data?.error || `Azure OpenAI returned HTTP ${response.status}.`, prompts: [] };
+    return { ok: false, statusCode: error.status || 502, message: `Azure OpenAI request failed: ${error.message}`, prompts: [] };
   }
   if (!Array.isArray(data?.prompts)) {
-    return { ok: false, statusCode: response.status, message: 'Prompt service response must contain a prompts array.', prompts: [] };
+    return { ok: false, statusCode: 502, message: 'Azure OpenAI response must contain a prompts array.', prompts: [] };
   }
 
   const invalidPrompts = [];
@@ -42,7 +48,7 @@ async function generatePrompts(count) {
   }
   return {
     ok: true,
-    statusCode: response.status,
+    statusCode: 200,
     message: invalidPrompts.length ? `Some generated prompts were rejected. ${invalidPrompts.join(' ')}` : 'Prompts generated.',
     prompts,
     invalidPrompts,
