@@ -8,7 +8,7 @@ const TOTAL_ROUNDS = 3;
 function createGameState() {
   return {
     phase: 'lobby', round: 0, players: [], audience: [], admin: null,
-    submittedPrompts: [], prompts: [], promptIndex: 0, scores: {},
+    submittedPrompts: [], allPrompts: [], usedPrompts: new Set(), prompts: [], promptIndex: 0, scores: {},
   };
 }
 
@@ -18,11 +18,7 @@ function addMember(state, member) {
   
   if (existing) return { status: 'ALREADY_EXISTS', member: existing };
   
-  if (state.phase === 'lobby' && state.players.length >= MAX_PLAYERS) {
-    member.role = 'audience';
-  } else {
-    member.role = 'player';
-  }
+  member.role = state.phase === 'lobby' && state.players.length < MAX_PLAYERS ? 'player' : 'audience';
   
   (member.role === 'player' ? state.players : state.audience).push(member);
 
@@ -44,6 +40,7 @@ function startRound(state, prompts) {
   state.round += 1;
   state.phase = 'answers';
   state.promptIndex = 0;
+  prompts.forEach(prompt => state.usedPrompts.add(prompt.text.trim().toLocaleLowerCase()));
   state.prompts = createPairings(state.players).map((pair, index) => ({
     id: crypto.randomUUID(),
     text: prompts[index].text,

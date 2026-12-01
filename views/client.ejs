@@ -36,9 +36,8 @@
                         </div><span class="role-chip">{{privateState.role}}<span v-if="game.admin === username"> ·
                                 host</span></span>
                     </div>
-                    <div v-if="game.phase === 'lobby'" class="lobby-content">
-                        <p class="intro">Add a prompt for someone else to answer. Every player needs to contribute one
-                            before the host starts.</p>
+                    <div v-if="game.phase !== 'game-over'" class="lobby-content">
+                        <p class="intro">Suggest a prompt for someone else to answer. Every player must submit one before the host starts.</p>
                         <form @submit.prevent="submitPrompt" class="prompt-form">
                             <label>Your prompt<input v-model="promptText" minlength="20" maxlength="100"
                                     placeholder="What would a pigeon put on its résumé?" required></label>
@@ -46,7 +45,7 @@
                                     placeholder="silly, animals" required></label>
                             <button class="button primary" type="submit">Submit prompt</button>
                         </form>
-                        <div v-if="game.admin === username" class="host-actions"><button class="button primary"
+                        <div v-if="game.phase === 'lobby' && game.admin === username" class="host-actions"><button class="button primary"
                                 @click="startGame" :disabled="game.players.length < 3">Start game</button><span>At least
                                 3 players; {{game.players.length}} joined.</span></div>
                     </div>
@@ -67,7 +66,6 @@
                         <button v-for="answer in game.prompt.answers" :key="answer.id" class="answer-choice"
                             :disabled="game.prompt.answerers && game.prompt.answerers.includes(username)"
                             @click="vote(answer.id)">{{answer.text}}</button>
-                        <p class="muted">{{game.prompt.votes}} votes cast</p>
                     </section>
                     <section v-if="game.phase === 'results' && game.prompt" class="task-card">
                         <p class="eyebrow">VOTING RESULTS</p>
@@ -82,13 +80,15 @@
                     <section v-if="game.phase === 'scores'" class="task-card">
                         <p class="eyebrow">SCOREBOARD</p>
                         <h2>Current standings</h2>
-                        <p v-for="(score, player) in sortedScores" :key="player" class="score-row">
-                            <span>{{player}}</span><strong>{{score}} pts</strong></p>
+                        <p v-for="entry in sortedScoreEntries" :key="entry.username" class="score-row">
+                            <span>{{entry.rank}}. {{entry.username}}</span><strong>{{entry.score}} pts</strong></p>
                     </section>
                     <section v-if="game.phase === 'game-over'" class="winner-card">
                         <p class="eyebrow">GAME OVER</p>
-                        <h2>{{game.winners.length > 1 ? 'It’s a tie!' : 'The winner is…'}}</h2>
-                        <p class="winner-names">{{game.winners.join(' & ')}}</p>
+                        <h2>Top players</h2>
+                        <p v-for="entry in sortedScoreEntries.slice(0, 3)" :key="entry.username" class="score-row">
+                            <span>{{entry.rank}}. {{entry.username}}</span><strong>{{entry.score}} pts</strong></p>
+                        <h3>Your final player rankings</h3>
                         <p v-for="(score, player) in sortedScores" :key="player" class="score-row">
                             <span>{{player}}</span><strong>{{score}} pts</strong></p>
                     </section>

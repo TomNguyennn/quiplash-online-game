@@ -62,7 +62,13 @@ function attachGame(io) {
       try {
         const result = await promptService.submitPrompt({ username, text, tags });
         if (!result.ok) return ack(result);
-        state.submittedPrompts.push({ text, source: 'game', tags });
+        const submittedPrompt = { text, source: 'game', tags };
+        state.submittedPrompts.push(submittedPrompt);
+        const normalizedText = text.trim().toLocaleLowerCase();
+        const alreadyInGame = state.usedPrompts.has(normalizedText)
+          || state.prompts.some(prompt => prompt.text.trim().toLocaleLowerCase() === normalizedText)
+          || state.allPrompts.some(prompt => prompt.text.trim().toLocaleLowerCase() === normalizedText);
+        if (state.phase !== 'lobby' && state.phase !== 'game-over' && !alreadyInGame) state.allPrompts.push(submittedPrompt);
         const member = [...state.players, ...state.audience].find(item => item.username === username);
         if (member) member.submitted = true;
         ack(result);
@@ -111,7 +117,7 @@ function attachGame(io) {
         if (state.allPrompts.length < totalPromptsNeeded) {
           throw new Error('Not enough prompts are available to start all game rounds.');
         }
-        startRound(state, state.allPrompts.slice(0, promptsPerRound));
+        startRound(state, state.allPrompts.splice(0, promptsPerRound));
         ack({ ok: true, statusCode: 200, message: 'Game started.' });
         publish();
       } catch (error) { ack(failure(error)); }
@@ -187,10 +193,11 @@ function advance(state) {
       return { finished: true, finalScores };
     } else {
       const perRound = state.players.length % 2 ? state.players.length : state.players.length / 2;
-      startRound(state, state.allPrompts.slice(state.round * perRound, (state.round + 1) * perRound));
+      startRound(state, state.allPrompts.splice(0, perRound));
     }
   } else if (state.phase === 'game-over') {
     state.phase = 'lobby'; state.round = 0; state.prompts = []; state.submittedPrompts = [];
+    state.allPrompts = []; state.usedPrompts.clear();
     state.players.forEach(player => { player.submitted = false; });
     state.scores = Object.fromEntries(state.players.map(player => [player.username, 0]));
     state.winners = [];
@@ -199,7 +206,8 @@ function advance(state) {
 }
 
 function publicPrompt(prompt, phase) {
-  return { id: prompt.id, text: prompt.text, answers: prompt.answerers.map((username, index) => ({ id: username, username, text: prompt.answers[username] || '', votes: Object.values(prompt.votes).filter(answerer => answerer === username).length })), votes: Object.keys(prompt.votes).length };
+  const showVotes = phase === 'results';
+  return { id: prompt.id, text: prompt.text, answerers: prompt.answerers, answers: prompt.answerers.map(username => ({ id: username, username, text: prompt.answers[username] || '', ...(showVotes && { votes: Object.values(prompt.votes).filter(answerer => answerer === username).length }) })), ...(showVotes && { votes: Object.keys(prompt.votes).length }) };
 }
 
 function getWinners(scores) {

@@ -17,8 +17,12 @@ var app = new Vue({
         promptText: '', promptTags: '', answers: {}, gameMessage: '',
     },
     computed: {
+        sortedScoreEntries() {
+            return Object.entries(this.game.scores || {}).sort((left, right) => right[1] - left[1])
+                .map(([username, score], index, entries) => ({ username, score, rank: entries.findIndex(([, rankedScore]) => rankedScore === score) + 1 }));
+        },
         sortedScores() {
-            return Object.fromEntries(Object.entries(this.game.scores || {}).sort((left, right) => right[1] - left[1]));
+            return Object.fromEntries(this.sortedScoreEntries.map(({ username, score }) => [username, score]));
         },
     },
     mounted: function() {
