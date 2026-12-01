@@ -5,6 +5,9 @@ const { AzureOpenAI } = require('openai');
 async function generatePrompts(count) {
   let data;
   try {
+    for (const name of ['AZURE_OPENAI_ENDPOINT', 'AZURE_OPENAI_MODEL', 'AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_API_VERSION']) {
+      if (!process.env[name]) throw new Error(`${name} is not configured`);
+    }
     const client = new AzureOpenAI({
       endpoint: process.env.AZURE_OPENAI_ENDPOINT,
       apiKey: process.env.AZURE_OPENAI_API_KEY,

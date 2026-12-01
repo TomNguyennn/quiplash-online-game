@@ -6,10 +6,10 @@ const attachGame = require('../server/main');
 
 test('auth service reads API result and keeps the function key server-side', async () => {
   const originalFetch = global.fetch;
-  const originalBackend = process.env.BACKEND;
-  const originalKey = process.env.FUNCTION_KEY;
-  process.env.BACKEND = 'http://api.test/';
-  process.env.FUNCTION_KEY = 'secret';
+  const originalEndpoint = process.env.AZURE_FUNCTIONS_ENDPOINT;
+  const originalKey = process.env.AZURE_FUNCTION_API_KEY;
+  process.env.AZURE_FUNCTIONS_ENDPOINT = 'http://api.test/';
+  process.env.AZURE_FUNCTION_API_KEY = 'secret';
   global.fetch = async (url, options) => {
     assert.equal(url, 'http://api.test/player/login');
     assert.equal(options.headers['x-functions-key'], 'secret');
@@ -24,8 +24,8 @@ test('auth service reads API result and keeps the function key server-side', asy
     await assert.rejects(auth.login({ username: 'Alice', password: 'password1' }), /offline/);
   } finally {
     global.fetch = originalFetch;
-    if (originalBackend === undefined) delete process.env.BACKEND; else process.env.BACKEND = originalBackend;
-    if (originalKey === undefined) delete process.env.FUNCTION_KEY; else process.env.FUNCTION_KEY = originalKey;
+    if (originalEndpoint === undefined) delete process.env.AZURE_FUNCTIONS_ENDPOINT; else process.env.AZURE_FUNCTIONS_ENDPOINT = originalEndpoint;
+    if (originalKey === undefined) delete process.env.AZURE_FUNCTION_API_KEY; else process.env.AZURE_FUNCTION_API_KEY = originalKey;
   }
 });
 
