@@ -13,6 +13,8 @@
             <p v-if="game.prompt">{{game.prompt.text}}</p>
             <ol v-if="game.prompt"><li v-for="answer in game.prompt.answers" :key="answer.id">{{answer.text}} <span v-if="answer.username">— {{answer.username}}</span></li></ol>
             <section v-if="game.phase === 'game-over'"><h2>Final podium</h2><ol><li v-for="entry in sortedScoreEntries.slice(0, 3)" :key="entry.username">{{entry.username}} — {{entry.score}} pts</li></ol></section>
+            <p v-for="item in game.cancelled" :key="item.text">Cancelled: {{item.text}} — {{item.reason}}</p>
+            <p v-for="person in game.participants" :key="person.username" v-if="!person.connected">{{person.username}}: {{person.inactive ? 'Inactive' : 'Reconnecting'}}</p>
             <p>Scores: {{game.scores}}</p>
             <ul id="chat">
                 <li v-for="message in messages">{{message}}</li>

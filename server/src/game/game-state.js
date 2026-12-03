@@ -26,7 +26,7 @@ function addMember(state, member) {
     state.admin = member.username;
   }
   
-  state.scores[member.username] = state.scores[member.username] || 0;
+  if (member.role === 'player') state.scores[member.username] = state.scores[member.username] || 0;
   return { status: member.role === 'player' ? 'PLAYER_ADDED' : 'AUDIENCE_ADDED', member };
 }
 
@@ -37,11 +37,12 @@ function removeMember(state, username) {
 }
 
 function startRound(state, prompts) {
+  state.cancelled = [];
   state.round += 1;
   state.phase = 'answers';
   state.promptIndex = 0;
   prompts.forEach(prompt => state.usedPrompts.add(prompt.text.trim().toLocaleLowerCase()));
-  state.prompts = createPairings(state.players).map((pair, index) => ({
+  state.prompts = createPairings(state.players.filter(player => player.connected !== false)).map((pair, index) => ({
     id: crypto.randomUUID(),
     text: prompts[index].text,
     source: prompts[index].source,

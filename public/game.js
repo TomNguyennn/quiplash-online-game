@@ -60,6 +60,7 @@ var app = new Vue({
         startGame() { socket.emit('game:start', result => { this.gameMessage = result.message; }); },
         submitAnswer(promptId) { socket.emit('answer:submit', { promptId, text: this.answers[promptId] }, result => { this.gameMessage = result.message; if (result.ok) delete this.answers[promptId]; }); },
         vote(answerer) { socket.emit('vote:submit', { promptId: this.game.prompt.id, answerer }, result => { this.gameMessage = result.message; }); },
+        endGame() { socket.emit('game:end', result => { this.gameMessage = result.message; }); },
         advance() { socket.emit('game:advance', result => { this.gameMessage = result.message; }); },
     }
 });
@@ -81,7 +82,7 @@ function connect() {
 
     //Handle disconnection
     socket.on('disconnect', function() {
-        alert('Disconnected');
+        app.gameMessage = 'Disconnected. Log back in within 30 seconds to resume.';
         app.connected = false;
         app.authenticated = false;
         app.players = [];

@@ -11,6 +11,7 @@ function attachGame(io) {
   const state = createGameState();
   const connections = new Map();
   const disconnectTimers = new Map();
+  let advancing = false;
 
   function publish() {
     const publicState = {
@@ -20,16 +21,19 @@ function attachGame(io) {
       players: state.players.map(({ username }) => username),
       audience: state.audience.map(({ username }) => username),
       scores: state.scores,
+      participants: [...state.players, ...state.audience].map(({ username, connected, inactive, reconnectDeadline }) => ({ username, connected, inactive, reconnectDeadline })),
+      cancelled: state.cancelled || [],
       winners: state.winners || [],
       prompt: state.prompts[state.promptIndex] && publicPrompt(state.prompts[state.promptIndex], state.phase),
     };
     io.emit('game:state', publicState);
-    for (const [username, socketId] of connections) {
+    for (const [, socketId] of connections) {
       const socket = io.sockets.sockets.get(socketId);
       if (!socket) continue;
+      const username = socket.data.username;
       socket.emit('game:private', {
         role: [...state.players, ...state.audience].find(member => member.username === username)?.role,
-        prompts: state.phase === 'answers' ? state.prompts.filter(prompt => prompt.answerers.includes(username) && !prompt.answers[username]).map(prompt => ({ id: prompt.id, text: prompt.text })) : [],
+        prompts: state.phase === 'answers' && !state.players.some(player => player.username === username && player.resumeAfterRound === state.round) ? state.prompts.filter(prompt => prompt.answerers.includes(username) && !prompt.answers[username]).map(prompt => ({ id: prompt.id, text: prompt.text })) : [],
       });
     }
   }
@@ -49,6 +53,12 @@ function attachGame(io) {
         socket.data.username = username;
         connections.set(username.toLowerCase(), socket.id);
         const { status, member } = addMember(state, { username, connected: true, submitted: false });
+        if (member.inactive) member.resumeAfterRound = state.round;
+        member.connected = true;
+        member.inactive = false;
+        delete member.reconnectDeadline;
+        socket.data.username = member.username;
+        if (!state.admin) state.admin = member.role === 'player' ? member.username : null;
         socket.data.role = member.role;
         ack({ ...result, role: member.role, membershipStatus: status });
         publish();
@@ -127,6 +137,8 @@ function attachGame(io) {
       if (typeof ack !== 'function') return;
       const prompt = state.prompts.find(item => item.id === promptId);
       const username = socket.data.username;
+      const member = state.players.find(player => player.username === username);
+      if (member?.resumeAfterRound === state.round) return ack(failure('You can answer from the next round.', 400));
       if (state.phase !== 'answers' || !prompt || !prompt.answerers.includes(username) || typeof text !== 'string' || !text.trim()) return ack(failure('Answer is not allowed now.', 400));
       prompt.answers[username] = text.trim().slice(0, 500);
       if (state.prompts.every(item => item.answerers.every(player => item.answers[player]))) state.phase = 'voting';
@@ -147,20 +159,63 @@ function attachGame(io) {
       if (typeof ack !== 'function') return;
       if (!isAdmin(socket, state)) return ack(failure('Only the admin can advance the game.', 403));
       try {
+        if (advancing) return ack(failure('Game transition already in progress.', 409));
+        advancing = true;
+        if (state.phase === 'answers' && state.players.some(player => player.reconnectDeadline && state.prompts.some(prompt => prompt.answerers.includes(player.username) && !prompt.answers[player.username]))) throw new Error('Waiting for disconnected players to reconnect.');
+        if (state.phase === 'scores' && state.round < TOTAL_ROUNDS) {
+          if (state.players.some(player => player.reconnectDeadline)) throw new Error('Waiting for reconnect windows to finish.');
+          const players = state.players.filter(player => player.connected);
+          if (players.length < 3) throw new Error('Waiting for at least three players. You can end the game instead.');
+          const needed = players.length % 2 ? players.length : players.length / 2;
+          for (let attempt = 0; state.allPrompts.length < needed && attempt < 2; attempt++) {
+            const generated = await aiPromptService.generatePrompts(needed - state.allPrompts.length);
+            if (!generated.ok) throw new Error(generated.message);
+            for (const prompt of generated.prompts) {
+              const key = prompt.text.trim().toLowerCase();
+              if (!state.usedPrompts.has(key) && !state.allPrompts.some(item => item.text.trim().toLowerCase() === key)) state.allPrompts.push(prompt);
+            }
+          }
+          if (state.allPrompts.length < needed) throw new Error('Not enough unique prompts. Please retry.');
+          if (players.some(player => !player.connected)) throw new Error('Player disconnected while preparing the round. Please retry.');
+        }
         const result = advance(state);
         if (result?.finished) {
           for (const player of state.players) await playerService.updateScore(player.username, result.finalScores[player.username]);
         }
         ack({ ok: true, statusCode: 200, message: `Game moved to ${state.phase}.` }); publish();
       } catch (error) { ack(failure(error)); }
+      finally { advancing = false; }
+    });
+
+    socket.on('game:end', async ack => {
+      if (typeof ack !== 'function') return;
+      if (!isAdmin(socket, state) || advancing || state.phase !== 'scores' || state.players.filter(player => player.connected).length >= 3) return ack(failure('Cannot end the game now.', 403));
+      advancing = true;
+      state.phase = 'game-over';
+      state.winners = getWinners(state.scores);
+      publish();
+      try {
+        for (const player of state.players) await playerService.updateScore(player.username, state.scores[player.username]);
+        ack({ ok: true, message: 'Game ended.' });
+      } catch (error) { ack(failure(error)); }
+      finally { advancing = false; }
     });
 
     socket.on('disconnect', () => {
       const username = socket.data.username;
       if (!username) return;
+      if (connections.get(username.toLowerCase()) !== socket.id) return;
       connections.delete(username.toLowerCase());
+      const member = [...state.players, ...state.audience].find(item => item.username === username);
+      member.connected = false;
+      member.reconnectDeadline = Date.now() + 30000;
+      publish();
       disconnectTimers.set(username.toLowerCase(), setTimeout(() => {
-        removeMember(state, username);
+        if (member.connected) return;
+        delete member.reconnectDeadline;
+        if (state.phase === 'lobby') removeMember(state, username);
+        else member.inactive = true;
+        if (state.admin === username) state.admin = state.players.find(player => player.connected)?.username || null;
         disconnectTimers.delete(username.toLowerCase());
         publish();
       }, 30000));
@@ -171,8 +226,8 @@ function attachGame(io) {
 
 function advance(state) {
   if (state.phase === 'answers') {
-    for (const prompt of state.prompts) prompt.answerers = prompt.answerers.filter(player => prompt.answers[player]);
-    state.prompts = state.prompts.filter(prompt => prompt.answerers.length === 2);
+    state.cancelled = state.prompts.filter(prompt => !prompt.answerers.every(player => prompt.answers[player])).map(prompt => ({ text: prompt.text, reason: 'Missing answer; no points awarded.' }));
+    state.prompts = state.prompts.filter(prompt => prompt.answerers.every(player => prompt.answers[player]));
     state.phase = state.prompts.length ? 'voting' : 'scores';
   } else if (state.phase === 'voting') {
     const prompt = state.prompts[state.promptIndex];
@@ -192,12 +247,17 @@ function advance(state) {
       state.phase = 'game-over';
       return { finished: true, finalScores };
     } else {
-      const perRound = state.players.length % 2 ? state.players.length : state.players.length / 2;
+      const count = state.players.filter(player => player.connected).length;
+      const perRound = count % 2 ? count : count / 2;
       startRound(state, state.allPrompts.splice(0, perRound));
     }
   } else if (state.phase === 'game-over') {
     state.phase = 'lobby'; state.round = 0; state.prompts = []; state.submittedPrompts = [];
     state.allPrompts = []; state.usedPrompts.clear();
+    state.cancelled = [];
+    state.players = state.players.filter(player => player.connected);
+    state.audience = state.audience.filter(player => player.connected);
+    state.players.forEach(player => { delete player.resumeAfterRound; });
     state.players.forEach(player => { player.submitted = false; });
     state.scores = Object.fromEntries(state.players.map(player => [player.username, 0]));
     state.winners = [];

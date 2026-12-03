@@ -95,6 +95,9 @@
                     <div v-if="game.admin === username && game.phase !== 'lobby'" class="host-actions"><button
                             class="button primary" @click="advance">{{game.phase === 'game-over' ? 'Back to lobby' :
                             'Advance game'}}</button></div>
+                    <p v-for="item in game.cancelled" :key="item.text">Cancelled: {{item.text}} — {{item.reason}}</p>
+                    <p v-for="person in game.participants" :key="person.username" v-if="!person.connected">{{person.username}}: {{person.inactive ? 'Inactive' : 'Reconnecting (30 seconds)'}} </p>
+                    <button v-if="game.admin === username && game.phase === 'scores'" @click="endGame">End game if fewer than three players remain</button>
                     <p class="status" role="status">{{gameMessage}}</p>
                 </section>
                 <aside class="card sidebar">
