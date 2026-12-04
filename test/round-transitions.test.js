@@ -35,6 +35,7 @@ test('only the host can generate prompts and overlapping transitions remain lock
       const socket = new EventEmitter();
       socket.id = username;
       socket.data = {};
+      socket.on('game:private', value => { socket.privateState = value; });
       io.sockets.sockets.set(username, socket);
       io.emit('connection', socket);
       await send(socket, 'auth:login', { username });
@@ -49,6 +50,22 @@ test('only the host can generate prompts and overlapping transitions remain lock
     release();
     assert.equal((await firstStart).ok, true);
     assert.equal(updates.at(-1).round, 1);
+    for (const socket of sockets) {
+      for (const prompt of socket.privateState.prompts) {
+        assert.equal((await send(socket, 'answer:submit', { promptId: prompt.id, text: 'A funny answer' })).ok, true);
+      }
+    }
+    const voting = updates.at(-1);
+    assert.equal(voting.phase, 'voting');
+    assert.deepEqual(voting.votingProgress, { cast: 0, eligible: 1 });
+    const voter = sockets.find(socket => !voting.prompt.answerers.includes(socket.data.username));
+    const payload = { promptId: voting.prompt.id, answerer: voting.prompt.answerers[0] };
+    assert.equal((await send(voter, 'vote:submit', { ...payload, promptId: 'wrong-prompt' })).ok, false);
+    assert.equal((await send(voter, 'vote:submit', payload)).ok, true);
+    assert.deepEqual(updates.at(-1).votingProgress, { cast: 1, eligible: 1 });
+    assert.equal(voter.privateState.hasVoted, true);
+    assert.equal((await send(voter, 'vote:submit', payload)).ok, false);
+    assert.equal(updates.at(-1).prompt.answers.some(answer => 'votes' in answer), false);
   } finally {
     release();
     auth.login = original.login;

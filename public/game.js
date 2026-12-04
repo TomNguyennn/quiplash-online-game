@@ -5,7 +5,7 @@ var app = new Vue({
     el: '#game',
     data: {
         connected: false,
-        messages: [],
+        pending: false, promptModal: false, earlyWarning: false, celebrationShown: false,
         chatmessage: '',
         username: '',
         password: '',
@@ -16,9 +16,15 @@ var app = new Vue({
         privateState: { role: '', prompts: [] },
         promptText: '', promptTags: '', answers: {}, gameMessage: '',
     },
+    watch: {
+        'game.phase'() { this.gameMessage = ''; this.closePrompt(); this.$refs.confirmDialog?.close(); if (this.game.phase === 'lobby') this.celebrationShown = false; this.showCelebration(); },
+        authenticated() { this.showCelebration(); },
+
+    },
     computed: {
+        advanceLabel() { if (this.game.round === 3 && this.game.isLastPrompt && this.game.phase === 'results') return 'Show final results'; return { answers: 'Finish answers', voting: 'Reveal results', results: 'Next prompt', scores: 'Next round' }[this.game.phase] || 'Continue'; },
         sortedScoreEntries() {
-            return Object.entries(this.game.scores || {}).sort((left, right) => right[1] - left[1])
+            return Object.entries(this.game.scores || {}).sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
                 .map(([username, score], index, entries) => ({ username, score, rank: entries.findIndex(([, rankedScore]) => rankedScore === score) + 1 }));
         },
         sortedScores() {
@@ -29,42 +35,66 @@ var app = new Vue({
         connect(); 
     },
     methods: {
-        handleChat(message) {
-            if(this.messages.length + 1 > 10) {
-                this.messages.pop();
-            }
-            this.messages.unshift(message);
+        showCelebration() {
+            if (!this.authenticated || this.game.phase !== 'game-over' || this.celebrationShown) return;
+            this.celebrationShown = true;
+            this.$nextTick(() => this.$refs.podiumDialog?.showModal());
         },
-        chat() {
-            socket.emit('chat',this.chatmessage);
-            this.chatmessage = '';
+        closeCelebration() {
+            this.$refs.podiumDialog.close();
+            this.$nextTick(() => this.$refs.finalHeading?.focus());
         },
+        notify(result, successMessage) {
+            clearTimeout(this.messageTimer);
+            this.gameMessage = result.ok ? successMessage || '' : result.message || 'Something went wrong. Please retry.';
+            if (result.ok && this.gameMessage) this.messageTimer = setTimeout(() => { this.gameMessage = ''; }, 3000);
+        },
+        send(event, payload, callback) {
+            if (this.pending) return;
+            this.pending = true;
+            const phase = this.game.phase;
+            socket.timeout(30000).emit(event, payload, (error, result) => {
+                this.pending = false;
+                if (phase !== this.game.phase && !(this.game.phase === 'game-over' && (error || !result?.ok))) return;
+                callback(error ? { ok: false, message: 'Request timed out. Please retry.' } : result);
+            });
+        },
+        trapPromptFocus(event) {
+            if (!this.promptModal || event.key !== 'Tab') return;
+            const controls = event.currentTarget.querySelectorAll('button, input, textarea');
+            const first = controls[0], last = controls[controls.length - 1];
+            if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+            else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+        },
+        openPrompt() { this.previousFocus = document.activeElement; this.promptModal = true; this.$nextTick(() => document.querySelector('.prompt-overlay input')?.focus()); },
+        closePrompt() { this.promptModal = false; this.previousFocus?.focus(); },
         register() {
-            socket.emit('auth:register', { username: this.username, password: this.password }, result => {
+            this.send('auth:register', { username: this.username, password: this.password }, result => {
                 this.password = '';
-                this.authMessage = result?.message || 'Registration failed.';
+                this.authMessage = result?.ok ? 'Account created. You can now log in.' : result?.message || 'Registration failed.'; if (result?.ok) setTimeout(() => { this.authMessage = ''; }, 3000);
             });
         },
         login() {
-            socket.emit('auth:login', { username: this.username, password: this.password }, result => {
+            this.send('auth:login', { username: this.username, password: this.password }, result => {
                 this.password = '';
-                this.authMessage = result?.message || 'Login failed.';
+                this.authMessage = result?.ok ? '' : result?.message || 'Login failed.';
                 if (result?.ok) {
                     this.authenticated = true;
                 }
             });
         },
         submitPrompt() {
-            socket.emit('prompt:submit', { text: this.promptText, tags: this.promptTags.split(',').map(tag => tag.trim()).filter(Boolean) }, result => { this.gameMessage = result?.message || 'Prompt submission failed.'; if (result?.ok) this.promptText = ''; });
+            this.send('prompt:submit', { text: this.promptText, tags: this.promptTags.split(',').map(tag => tag.trim()).filter(Boolean) }, result => { this.notify(result, 'Prompt submitted.'); if (result?.ok) { this.promptText = ''; this.promptTags = ''; this.closePrompt(); } });
         },
         startGame() { this.requestRound('game:start', 'wait'); },
-        requestRound(event, action) { socket.emit(event, { promptShortageAction: action }, result => { this.gameMessage = result.message; }); },
+        requestRound(event, action) { this.send(event, { promptShortageAction: action }, result => this.notify(result)); },
         generateMissingPrompts() { this.requestRound(this.game.phase === 'lobby' ? 'game:start' : 'game:advance', 'generate'); },
         waitForPrompts() { this.requestRound(this.game.phase === 'lobby' ? 'game:start' : 'game:advance', 'wait'); },
-        submitAnswer(promptId) { socket.emit('answer:submit', { promptId, text: this.answers[promptId] }, result => { this.gameMessage = result.message; if (result.ok) delete this.answers[promptId]; }); },
-        vote(answerer) { socket.emit('vote:submit', { promptId: this.game.prompt.id, answerer }, result => { this.gameMessage = result.message; }); },
-        endGame() { socket.emit('game:end', result => { this.gameMessage = result.message; }); },
-        advance() { this.requestRound('game:advance', 'wait'); },
+        submitAnswer(promptId) { this.send('answer:submit', { promptId, text: this.answers[promptId] }, result => { this.notify(result); if (result.ok) this.$delete(this.answers, promptId); }); },
+        vote(answerer) { this.send('vote:submit', { promptId: this.game.prompt.id, answerer }, result => { this.notify(result); }); },
+        endGame() { socket.emit('game:end', result => { this.notify(result); }); },
+        advance() { if (this.game.phase === 'voting' && this.game.votingProgress.cast < this.game.votingProgress.eligible) { this.$refs.confirmDialog.showModal(); return; } this.requestRound('game:advance', 'wait'); },
+        confirmReveal() { this.$refs.confirmDialog.close(); this.requestRound('game:advance', 'wait'); },
     }
 });
 
@@ -80,7 +110,7 @@ function connect() {
 
     //Handle connection error
     socket.on('connect_error', function(message) {
-        alert('Unable to connect: ' + message);
+        app.gameMessage = 'Unable to connect. Retrying?';
     });
 
     //Handle disconnection
@@ -91,16 +121,11 @@ function connect() {
         app.players = [];
     });
 
-    //Handle incoming chat message
-    socket.on('chat', function(message) {
-        app.handleChat(message);
-    });
-
     socket.on('lobby:players', function(players) {
         app.players = players;
     });
     socket.on('game:state', function(state) { app.game = state; app.players = state.players; });
-    socket.on('game:private', function(state) { app.privateState = state; });
+    socket.on('game:private', function(state) { app.privateState = state; if (state.username) app.username = state.username; });
 
 
 }
