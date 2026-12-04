@@ -2,4 +2,9 @@
 .display-shell .card { margin: 24px 0; }
 .display-shell h2 { font-size: 1.5em; }
 .display-shell p, .display-shell a { overflow-wrap: anywhere; }
+.display-shell .game-header a,
+.display-shell .game-header a:visited { color: #d5f560; text-decoration: underline; text-underline-offset: 0.15em; }
+.display-shell .game-header a:hover,
+.display-shell .game-header a:focus-visible { color: #fff; }
+.display-shell .game-header a:focus-visible { outline: 3px solid #d5f560; outline-offset: 5px; border-radius: 3px; }
 .display-answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 24px; }

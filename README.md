@@ -45,3 +45,5 @@ Optionally set `JOIN_URL=https://your-app.appspot.com/` in the environment to co
 
 
 When all players and audience members disconnect, the game resets to an empty lobby after every 30-second reconnect window expires. Display connections do not prevent reset. A pending game transition finishes before reset; an abandoned game does not trigger final-score saving.
+
+Use Quit game to leave immediately without a reconnect reservation. Earned scores remain during an active game; lobby membership and scores are removed. Join again reconnects to the login screen. Accidental disconnects retain the 30-second grace period.

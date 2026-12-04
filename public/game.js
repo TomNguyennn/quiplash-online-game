@@ -4,7 +4,7 @@ var socket = null;
 var app = new Vue({
     el: '#game',
     data: {
-        connected: false,
+        connected: false, hasQuit: false, sessionVersion: 0,
         pending: false, promptModal: false, earlyWarning: false, celebrationShown: false,
         chatmessage: '',
         username: '',
@@ -35,6 +35,33 @@ var app = new Vue({
         connect(); 
     },
     methods: {
+        quitGame() {
+            if (this.hasQuit) return;
+            this.hasQuit = true;
+            this.sessionVersion += 1;
+            clearTimeout(this.messageTimer);
+            this.$refs.confirmDialog?.close();
+            this.$refs.podiumDialog?.close();
+            this.closePrompt();
+            this.authenticated = false;
+            this.pending = false;
+            this.username = ''; this.password = '';
+            this.answers = {}; this.promptText = ''; this.promptTags = '';
+            this.authMessage = ''; this.gameMessage = '';
+            this.privateState = { role: '', prompts: [] };
+            this.players = [];
+            this.game = { phase: 'lobby', players: [], audience: [], scores: {}, winners: [] };
+            const leavingSocket = socket;
+            leavingSocket.timeout(2000).emit('game:quit', () => leavingSocket.disconnect());
+        },
+        joinAgain() {
+            socket.disconnect();
+            socket.removeAllListeners();
+            this.hasQuit = false;
+            this.connected = false;
+            this.celebrationShown = false;
+            connect();
+        },
         showCelebration() {
             if (!this.authenticated || this.game.phase !== 'game-over' || this.celebrationShown) return;
             this.celebrationShown = true;
@@ -53,7 +80,9 @@ var app = new Vue({
             if (this.pending) return;
             this.pending = true;
             const phase = this.game.phase;
+            const sessionVersion = this.sessionVersion;
             socket.timeout(30000).emit(event, payload, (error, result) => {
+                if (this.hasQuit || sessionVersion !== this.sessionVersion) return;
                 this.pending = false;
                 if (phase !== this.game.phase && !(this.game.phase === 'game-over' && (error || !result?.ok))) return;
                 callback(error ? { ok: false, message: 'Request timed out. Please retry.' } : result);
@@ -92,7 +121,7 @@ var app = new Vue({
         waitForPrompts() { this.requestRound(this.game.phase === 'lobby' ? 'game:start' : 'game:advance', 'wait'); },
         submitAnswer(promptId) { this.send('answer:submit', { promptId, text: this.answers[promptId] }, result => { this.notify(result); if (result.ok) this.$delete(this.answers, promptId); }); },
         vote(answerer) { this.send('vote:submit', { promptId: this.game.prompt.id, answerer }, result => { this.notify(result); }); },
-        endGame() { socket.emit('game:end', result => { this.notify(result); }); },
+        endGame() { const version = this.sessionVersion; socket.emit('game:end', result => { if (!this.hasQuit && version === this.sessionVersion) this.notify(result); }); },
         advance() { if (this.game.phase === 'voting' && this.game.votingProgress.cast < this.game.votingProgress.eligible) { this.$refs.confirmDialog.showModal(); return; } this.requestRound('game:advance', 'wait'); },
         confirmReveal() { this.$refs.confirmDialog.close(); this.requestRound('game:advance', 'wait'); },
     }
@@ -115,6 +144,7 @@ function connect() {
 
     //Handle disconnection
     socket.on('disconnect', function() {
+        if (app.hasQuit) { app.connected = false; return; }
         app.gameMessage = 'Disconnected. Log back in within 30 seconds to resume.';
         app.connected = false;
         app.authenticated = false;
@@ -124,8 +154,8 @@ function connect() {
     socket.on('lobby:players', function(players) {
         app.players = players;
     });
-    socket.on('game:state', function(state) { app.game = state; app.players = state.players; });
-    socket.on('game:private', function(state) { app.privateState = state; if (state.username) app.username = state.username; });
+    socket.on('game:state', function(state) { if (app.hasQuit) return; app.game = state; app.players = state.players; });
+    socket.on('game:private', function(state) { if (app.hasQuit) return; app.privateState = state; if (state.username) app.username = state.username; });
 
 
 }

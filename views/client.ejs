@@ -5,9 +5,10 @@
         <header class="game-header">
             <img class="logo" src="/static/assets/Screenshot%202026-12-04%20045433.png" alt="Quiplash by Tom">
             <span>By Tom</span>
-            <p v-if="authenticated" class="player-identity">Playing as <strong>{{username}}</strong></p>
+            <div v-if="authenticated" class="player-controls"><p class="player-identity">Playing as <strong>{{username}}</strong></p><button class="button secondary" @click="quitGame">Quit game</button></div>
         </header>
-        <div v-if="!connected" class="card">
+        <section v-if="hasQuit" class="card login-card"><h2>You left the game</h2><button class="button primary" @click="joinAgain">Join again</button></section>
+        <div v-else-if="!connected" class="card">
             <p>Connecting to game server…</p>
         </div>
         <main v-else><dialog ref="confirmDialog" @close="earlyWarning = false"><h2>Reveal results early?</h2><p>{{game.votingProgress ? game.votingProgress.eligible - game.votingProgress.cast : 0}} votes are still missing.</p><button class="button secondary" @click="$refs.confirmDialog.close()">Keep waiting</button><button :disabled="pending" class="button primary" @click="confirmReveal">Reveal results</button></dialog>

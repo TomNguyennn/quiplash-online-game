@@ -34,6 +34,7 @@ async function runningGame(context) {
     const socket = new EventEmitter();
     socket.id = username;
     socket.data = {};
+    socket.disconnect = () => { socket.emit('disconnect'); };
     io.sockets.sockets.set(username, socket);
     io.emit('connection', socket);
     await request(socket, 'auth:login', { username });
@@ -104,4 +105,53 @@ test('a delayed prompt response cannot repopulate a reset lobby', async context 
   assert.equal((await pending).statusCode, 409);
   assert.equal(game.state().phase, 'lobby');
   assert.deepEqual(game.state().players, []);
+});
+
+test('quitting transfers host immediately and preserves mid-game scores', async context => {
+  const game = await runningGame(context);
+  assert.equal((await request(game.sockets[0], 'game:quit')).ok, true);
+  assert.equal(game.state().admin, 'Bob');
+  const departed = game.state().participants.find(member => member.username === 'Alice');
+  assert.equal(departed.inactive, true);
+  assert.equal(departed.reconnectDeadline, undefined);
+  assert.equal(game.state().scores.Alice, 0);
+  assert.equal(game.sockets[0].data.username, undefined);
+  assert.equal(game.save.mock.callCount(), 0);
+});
+
+test('the last quit resets immediately and a new lobby quit removes its score', async context => {
+  const game = await runningGame(context);
+  for (const socket of game.sockets) await request(socket, 'game:quit');
+  assert.equal(game.state().phase, 'lobby');
+  assert.equal(game.displayState().phase, 'lobby');
+  assert.deepEqual(game.state().scores, {});
+  const first = await game.join('First');
+  await game.join('Second');
+  await request(first, 'game:quit');
+  assert.deepEqual(game.state().players, ['Second']);
+  assert.deepEqual(game.state().scores, { Second: 0 });
+  assert.equal(game.state().admin, 'Second');
+  context.mock.timers.tick(30000);
+  assert.deepEqual(game.state().players, ['Second']);
+});
+
+test('quitting does not bypass another player reconnect reservation', async context => {
+  const game = await runningGame(context);
+  game.sockets[0].emit('disconnect');
+  await request(game.sockets[1], 'game:quit');
+  await request(game.sockets[2], 'game:quit');
+  assert.equal(game.state().phase, 'answers');
+  context.mock.timers.tick(30000);
+  assert.equal(game.state().phase, 'lobby');
+});
+
+test('late prompt completion after quitting is ignored even while the game continues', async context => {
+  const game = await runningGame(context);
+  let resolve;
+  context.mock.method(prompts, 'submitPrompt', () => new Promise(done => { resolve = done; }));
+  const pending = request(game.sockets[0], 'prompt:submit', { text: 'Delayed prompt', tags: ['Python'] });
+  await request(game.sockets[0], 'game:quit');
+  resolve({ ok: true });
+  assert.equal((await pending).statusCode, 409);
+  assert.equal(game.state().phase, 'answers');
 });

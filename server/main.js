@@ -54,11 +54,39 @@ function attachGame(io) {
   }
 
   io.on('connection', socket => {
+    socket.on('game:quit', ack => {
+      const username = socket.data.username;
+      if (!username || connections.get(username.toLowerCase()) !== socket.id) {
+        if (typeof ack === 'function') ack(failure('No active game session.', 401));
+        return;
+      }
+      socket.data.quit = true;
+      connections.delete(username.toLowerCase());
+      clearTimeout(disconnectTimers.get(username.toLowerCase()));
+      disconnectTimers.delete(username.toLowerCase());
+      const member = [...state.players, ...state.audience].find(item => item.username === username);
+      if (member) {
+        member.connected = false;
+        member.inactive = true;
+        delete member.reconnectDeadline;
+      }
+      if (state.phase === 'lobby') removeMember(state, username);
+      if (state.admin === username || !state.players.some(player => player.username === state.admin && player.connected)) {
+        state.admin = state.players.find(player => player.connected)?.username || null;
+      }
+      delete socket.data.username;
+      delete socket.data.role;
+      if (typeof ack === 'function') ack({ ok: true, message: 'You left the game.' });
+      socket.disconnect(true);
+      resetEmptyGame();
+      publish();
+    });
     socket.on('auth:register', async (credentials, ack) => respond(ack, () => auth.register(credentials)));
     socket.on('auth:login', async (credentials, ack) => {
       if (typeof ack !== 'function') return;
       try {
         const result = await auth.login(credentials);
+        if (socket.data.quit) return;
         if (!result.ok) return ack(result);
         const username = credentials.username.trim();
         clearTimeout(disconnectTimers.get(username.toLowerCase()));
@@ -87,7 +115,7 @@ function attachGame(io) {
       const submittedGame = state;
       try {
         const result = await promptService.submitPrompt({ username, text, tags });
-        if (submittedGame !== state) return ack(failure('The game has reset. Join the lobby again.', 409));
+        if (submittedGame !== state || socket.data.quit) return ack(failure('The game session ended. Join the lobby again.', 409));
         if (!result.ok) return ack(result);
         const submittedPrompt = { text, source: 'game', tags, username };
         state.submittedPrompts.push(submittedPrompt);
