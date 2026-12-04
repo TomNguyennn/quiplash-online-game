@@ -10,8 +10,8 @@ async function prepareRound(state, services, action = 'wait') {
   }
   const roster = players.map(player => player.username).join('\n');
   const slots = players.length % 2 ? players.length : players.length / 2;
-  const tags = [...new Set(state.submittedPrompts.flatMap(prompt => prompt.tags || []))];
-  const fetched = tags.length ? await services.getPrompts(players.map(player => player.username), tags) : [];
+  const tags = [...new Set(['Python', ...state.submittedPrompts.flatMap(prompt => prompt.tags || [])])];
+  const fetched = await services.getPrompts(players.map(player => player.username), tags);
   const past = fetched.flatMap(prompt => (prompt.texts || []).filter(text => text.language === 'en').map(text => ({ text: text.text, source: 'past' })));
   const generated = [];
   async function generate(count) {

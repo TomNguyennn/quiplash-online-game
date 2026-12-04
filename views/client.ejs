@@ -3,31 +3,35 @@
 <%- include('header'); -%>
     <div id="game" class="game-shell">
         <header class="game-header">
-            <div>
-                <p class="eyebrow">QUIPLASH · PARTY GAME</p>
-                <h1>Make them laugh.</h1>
-            </div>
-            <a class="display-link" href="/display" target="_blank">Open shared display ↗</a>
+            <img class="logo" src="/static/assets/Screenshot%202026-12-04%20045433.png" alt="Quiplash by Tom">
+            <span>By Tom</span>
+            <p v-if="authenticated" class="player-identity">Playing as <strong>{{username}}</strong></p>
         </header>
         <div v-if="!connected" class="card">
             <p>Connecting to game server…</p>
         </div>
-        <main v-else>
+        <main v-else><dialog ref="confirmDialog" @close="earlyWarning = false"><h2>Reveal results early?</h2><p>{{game.votingProgress ? game.votingProgress.eligible - game.votingProgress.cast : 0}} votes are still missing.</p><button class="button secondary" @click="$refs.confirmDialog.close()">Keep waiting</button><button :disabled="pending" class="button primary" @click="confirmReveal">Reveal results</button></dialog>
             <section v-if="!authenticated" class="card login-card">
                 <p class="eyebrow">JOIN THE GAME</p>
                 <h2>Welcome in</h2>
                 <form @submit.prevent="login">
-                    <label>Username<input v-model.trim="username" minlength="5" maxlength="12" required
+                    <label>Username<input v-model.trim="username" @input="authMessage = ''" minlength="5" maxlength="12" required
                             autocomplete="username"></label>
-                    <label>Password<input v-model="password" type="password" minlength="8" maxlength="12" required
+                    <label>Password<input v-model="password" @input="authMessage = ''" type="password" minlength="8" maxlength="12" required
                             autocomplete="current-password"></label>
                     <div class="button-row"><button class="button primary" type="submit">Log in</button><button
                             class="button secondary" type="button" @click="register">Create account</button></div>
                 </form>
-                <p class="status" role="status">{{authMessage}}</p>
+                <p v-if="authMessage" class="status" role="alert">{{authMessage}}</p>
             </section>
-            <div v-else class="game-layout">
-                <section class="card game-main">
+            <div v-else class="game-layout" :class="{ 'final-layout': game.phase === 'game-over' }">
+                <dialog v-if="game.phase === 'game-over'" ref="podiumDialog" class="podium-dialog" aria-labelledby="podium-title" @cancel.prevent="closeCelebration">
+                    <div class="confetti" aria-hidden="true"><i v-for="piece in 40" :key="piece" :style="{ '--piece': piece }"></i></div>
+                    <p class="eyebrow">WHAT A GAME</p><h2 id="podium-title">Your top players</h2>
+                    <div class="podium"><div v-for="(entry, index) in sortedScoreEntries.slice(0, 3)" :key="entry.username" class="podium-place" :class="'place-' + index"><strong>{{entry.username}}</strong><span>{{entry.score}} pts</span><div class="podium-step">{{entry.rank}}</div></div></div>
+                    <button class="button primary" autofocus @click="closeCelebration">View leaderboard</button>
+                </dialog>
+                <transition name="fade" mode="out-in"><section class="card game-main" :key="game.phase + game.round + (game.prompt ? game.prompt.id : '')">
                     <div class="phase-row">
                         <div>
                             <p class="eyebrow">{{game.phase.replace('-', ' ')}}</p>
@@ -36,7 +40,7 @@
                         </div><span class="role-chip">{{privateState.role}}<span v-if="game.admin === username"> ·
                                 host</span></span>
                     </div>
-                    <div v-if="game.phase !== 'game-over'" class="lobby-content">
+                    <button v-if="game.phase !== 'lobby' && game.phase !== 'game-over'" class="button secondary" @click="openPrompt">Suggest a prompt</button><div v-if="game.phase === 'lobby' || promptModal" :class="promptModal ? 'prompt-overlay' : 'lobby-content'" :role="promptModal ? 'dialog' : null" :aria-modal="promptModal ? 'true' : null" aria-label="Suggest a prompt" @keydown.esc="closePrompt" @keydown="trapPromptFocus"><button v-if="promptModal" class="button secondary" @click="closePrompt">Close</button>
                         <p class="intro">Suggest a prompt for someone else to answer. Every player must submit one before the host starts.</p>
                         <form @submit.prevent="submitPrompt" class="prompt-form">
                             <label>Your prompt<input v-model="promptText" minlength="20" maxlength="100"
@@ -46,25 +50,25 @@
                             <button class="button primary" type="submit">Submit prompt</button>
                         </form>
                         <div v-if="game.phase === 'lobby' && game.admin === username" class="host-actions"><button class="button primary"
-                                @click="startGame" :disabled="game.players.length < 3">Start game</button><span>At least
+                                @click="startGame" :disabled="pending || game.players.length < 3">Start game</button><span>At least
                                 3 players; {{game.players.length}} joined.</span></div>
                     </div>
                     <div v-if="game.phase === 'answers'" class="prompt-list">
-                        <p class="intro">Answer your assigned prompts. You can write up to 500 characters.</p>
+                        <p v-if="game.answerProgress">{{game.answerProgress.received}} of {{game.answerProgress.expected}} answers received.</p><p class="intro">Answer your assigned prompts. You can write up to 500 characters.</p>
                         <form v-for="prompt in privateState.prompts" :key="prompt.id"
                             @submit.prevent="submitAnswer(prompt.id)" class="task-card">
                             <h3>{{prompt.text}}</h3><textarea v-model="answers[prompt.id]" maxlength="500" rows="3"
                                 placeholder="Write your funniest answer…" required></textarea><button
-                                class="button primary" type="submit">Submit answer</button>
+                                class="button primary" :disabled="pending" type="submit">Submit answer</button>
                         </form>
                         <p v-if="!privateState.prompts.length" class="muted">Your answers are in. Waiting for the
                             others…</p>
                     </div>
                     <section v-if="game.phase === 'voting' && game.prompt" class="task-card">
-                        <p class="eyebrow">PICK THE FUNNIEST ANSWER</p>
+                        <p class="eyebrow">PICK THE FUNNIEST ANSWER</p><p>{{game.votingProgress.cast}} of {{game.votingProgress.eligible}} eligible people voted</p><p v-if="privateState.hasVoted">Vote recorded. Waiting for the host.</p><p v-else-if="game.prompt.answerers.includes(username)">This is your prompt. Enjoy the votes!</p>
                         <h3>{{game.prompt.text}}</h3>
                         <button v-for="answer in game.prompt.answers" :key="answer.id" class="answer-choice"
-                            :disabled="game.prompt.answerers && game.prompt.answerers.includes(username)"
+                            :disabled="privateState.hasVoted || pending || game.prompt.answerers.includes(username)"
                             @click="vote(answer.id)">{{answer.text}}</button>
                     </section>
                     <section v-if="game.phase === 'results' && game.prompt" class="task-card">
@@ -80,25 +84,21 @@
                     <section v-if="game.phase === 'scores'" class="task-card">
                         <p class="eyebrow">SCOREBOARD</p>
                         <h2>Current standings</h2>
-                        <p v-for="entry in sortedScoreEntries" :key="entry.username" class="score-row">
-                            <span>{{entry.rank}}. {{entry.username}}</span><strong>{{entry.score}} pts</strong></p>
+                        <transition-group name="standings" tag="div"><p v-for="entry in sortedScoreEntries" :key="entry.username" class="score-row">
+                            <span>{{entry.rank}}. {{entry.username}}</span><strong :key="entry.score" class="score-value">{{entry.score}} pts</strong></p></transition-group>
                     </section>
                     <section v-if="game.phase === 'game-over'" class="winner-card">
                         <p class="eyebrow">GAME OVER</p>
-                        <h2>Top players</h2>
-                        <p v-for="entry in sortedScoreEntries.slice(0, 3)" :key="entry.username" class="score-row">
-                            <span>{{entry.rank}}. {{entry.username}}</span><strong>{{entry.score}} pts</strong></p>
-                        <h3>Your final player rankings</h3>
-                        <p v-for="(score, player) in sortedScores" :key="player" class="score-row">
-                            <span>{{player}}</span><strong>{{score}} pts</strong></p>
+                        <h2 ref="finalHeading" tabindex="-1">Final leaderboard</h2>
+                        <p v-for="entry in sortedScoreEntries" :key="entry.username" class="score-row"><span>{{entry.rank}}. {{entry.username}}</span><strong>{{entry.score}} pts</strong></p>
                     </section>
                     <div v-if="game.admin === username && game.phase !== 'lobby'" class="host-actions"><button
-                            class="button primary" @click="advance">{{game.phase === 'game-over' ? 'Back to lobby' :
-                            'Advance game'}}</button></div>
-                    <p v-for="item in game.cancelled" :key="item.text">Cancelled: {{item.text}} — {{item.reason}}</p>
-                    <p v-for="person in game.participants" :key="person.username" v-if="!person.connected">{{person.username}}: {{person.inactive ? 'Inactive' : 'Reconnecting (30 seconds)'}} </p>
+                            class="button primary" @click="advance">{{game.phase === 'game-over' ? 'Go back to lobby' :
+                            advanceLabel}}</button></div>
+                    <p v-if="game.phase !== 'game-over'" v-for="item in game.cancelled" :key="item.text">Cancelled: {{item.text}} — {{item.reason}}</p>
+                    <p v-for="person in game.participants" :key="person.username" v-if="game.phase !== 'game-over' && !person.connected">{{person.username}}: {{person.inactive ? 'Inactive' : 'Reconnecting (30 seconds)'}} </p>
                     <button v-if="game.admin === username && game.phase === 'scores'" @click="endGame">End game if fewer than three players remain</button>
-                    <p v-if="game.promptNotice">{{game.promptNotice}}</p>
+                    <p v-if="game.phase !== 'game-over' && game.promptNotice">{{game.promptNotice}}</p>
                     <section v-if="game.promptShortage" role="status">
                         <p>{{game.promptShortage.message}}</p>
                         <div v-if="game.admin === username">
@@ -106,9 +106,9 @@
                             <button class="button primary" @click="generateMissingPrompts">Generate missing prompts with AI</button>
                         </div>
                     </section>
-                    <p class="status" role="status">{{gameMessage}}</p>
-                </section>
-                <aside class="card sidebar">
+                    <transition name="fade"><p v-if="gameMessage" class="status toast" role="status">{{gameMessage}}</p></transition>
+                </section></transition>
+                <aside v-if="game.phase !== 'game-over'" class="card sidebar">
                     <p class="eyebrow">PLAYERS</p>
                     <ol class="player-list">
                         <li v-for="player in game.players" :key="player"><span>{{player}}</span><span
@@ -123,14 +123,7 @@
                         <p v-for="(score, player) in sortedScores" :key="player">
                             <span>{{player}}</span><strong>{{score}}</strong></p>
                     </div>
-                    <div class="chat-box">
-                        <p class="eyebrow">CHAT</p>
-                        <form @submit.prevent="chat"><input v-model="chatmessage" maxlength="300"
-                                placeholder="Say something…"><button class="button secondary">Send</button></form>
-                        <ul id="chat">
-                            <li v-for="(message, index) in messages" :key="index">{{message}}</li>
-                        </ul>
-                    </div>
+
                 </aside>
             </div>
         </main>

@@ -35,6 +35,22 @@ function fixture() {
   return { state, services, calls };
 }
 
+test('retrieves Python prompts alongside submitted tags for the half-past prompt pool', async () => {
+  const { state, services } = fixture();
+  addMember(state, { username: 'Dave', connected: true });
+  state.submittedPrompts.push({ text: 'A submitted prompt', tags: ['funny', 'Python'], source: 'game' });
+  services.getPrompts = async (players, tags) => {
+    assert.deepEqual(players, ['Alice', 'Bob', 'Carol', 'Dave']);
+    assert.deepEqual(tags, ['Python', 'funny']);
+    return [{ texts: [{ language: 'en', text: 'An existing Python prompt' }] }];
+  };
+
+  await prepareRound(state, services);
+
+  assert.equal(state.prompts.length, 2);
+  assert.equal(state.prompts.filter(prompt => prompt.source === 'past').length, 1);
+});
+
 test('shortage waits without consuming prompts, and late submissions allow retry', async () => {
   const { state, services } = fixture();
   const waiting = await prepareRound(state, services);

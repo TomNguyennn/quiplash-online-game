@@ -1,9 +1,10 @@
 'use strict';
 
 async function apiRequest(route, method = 'GET', body) {
-  const base = process.env.AZURE_FUNCTIONS_ENDPOINT;
-  if (!base) throw new Error('AZURE_FUNCTIONS_ENDPOINT is not configured');
-  const functionKey = process.env.AZURE_FUNCTION_API_KEY;
+  const azureEndpoint = process.env.AZURE_FUNCTIONS_ENDPOINT?.trim();
+  const base = azureEndpoint || process.env.BACKEND;
+  if (!base) throw new Error('BACKEND or AZURE_FUNCTIONS_ENDPOINT is not configured');
+  const functionKey = azureEndpoint && process.env.AZURE_FUNCTION_API_KEY;
 
   const response = await fetch(`${base.replace(/\/$/, '')}/${route.replace(/^\//, '')}`, {
     method,

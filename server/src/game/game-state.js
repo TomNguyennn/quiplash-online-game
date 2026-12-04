@@ -32,6 +32,7 @@ function addMember(state, member) {
 }
 
 function removeMember(state, username) {
+  delete state.scores[username];
   state.players = state.players.filter(player => player.username !== username);
   state.audience = state.audience.filter(player => player.username !== username);
   if (state.admin === username) state.admin = state.players[0]?.username || null;

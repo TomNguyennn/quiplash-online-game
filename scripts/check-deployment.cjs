@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const baseUrl = 'https://comp3207-quiplash-516020.nw.r.appspot.com';
 
 async function checkPages() {
-  for (const path of ['/', '/display', '/static/game.js', '/static/main.css']) {
+  for (const path of ['/', '/static/game.js', '/static/main.css']) {
     const response = await fetch(baseUrl + path, { signal: AbortSignal.timeout(30000) });
     assert.equal(response.status, 200, path);
     console.log(`${path}: HTTP 200`);
