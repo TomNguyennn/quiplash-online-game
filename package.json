@@ -1,7 +1,8 @@
 {
-  "name": "ecsexample",
+  "name": "quiplash-by-tom",
   "version": "1.0.0",
-  "description": "ECS Example Game",
+  "description": "Quiplash by Tom multiplayer party game",
+  "private": true,
   "main": "app.js",
   "engines": {
     "node": "26.x"
