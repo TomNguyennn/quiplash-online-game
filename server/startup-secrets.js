@@ -3,7 +3,7 @@
 const { SecretManagerServiceClient } = require('@google-cloud/secret-manager');
 
 async function loadStartupSecrets(environment = process.env, createClient = () => new SecretManagerServiceClient()) {
-  const names = ['AZURE_OPENAI_API_KEY', 'AZURE_FUNCTION_API_KEY'];
+  const names = ['AZURE_OPENAI_API_KEY'];
   const configured = names.filter(name => environment[`${name}_SECRET_VERSION`]);
   if (!configured.length) return;
 

@@ -1,6 +1,6 @@
 # Quiplash game template
 
-Run `npm install` and `npm start`, then open `http://localhost:8080`. Set `AZURE_FUNCTIONS_ENDPOINT` to the Part 1 API base URL and `AZURE_FUNCTION_API_KEY` if the deployed Azure Function requires a key. Configure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, and `AZURE_OPENAI_MODEL` (the deployment name) for prompt generation in the Node server; `AZURE_OPENAI_API_VERSION` must be set to the API version supported by your deployment. Set `PORT` to change the game server port.
+Run `npm install` and `npm start`, then open `http://localhost:8080`. Set `BACKEND=http://localhost:8181` in `.env` for a separately running local Part 1 API backend. Configure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, and `AZURE_OPENAI_MODEL` (the deployment name) for prompt generation in the Node server; `AZURE_OPENAI_API_VERSION` must be set to the API version supported by your deployment. Set `PORT` to change the game server port.
 
 All participants log in through Socket.IO. The server assigns up to eight players and then audience. Players must each submit a prompt before the admin can start. The admin advances answers, voting, results, and scores through three rounds. The server broadcasts `game:state` and sends private assignments in `game:private`. Disconnects retain membership for 30 seconds to allow the same account to reconnect. Game state is in memory, so run one server instance.
 
@@ -12,21 +12,20 @@ The existing project is `comp3207-quiplash-516020`, in `europe-west2`. Do not cr
 
 Run `npm ci` and `npm test`. On PowerShell systems that block npm.ps1, use `npm.cmd`.
 
-Enable App Engine Admin, Cloud Build, and Secret Manager APIs in the existing project. Store the Azure OpenAI key and optional Azure Functions key as separate secrets. Grant `roles/secretmanager.secretAccessor` on those secrets to `comp3207-quiplash-516020@appspot.gserviceaccount.com`. Verify build and deploy identity permissions before deploying.
+Enable App Engine Admin, Cloud Build, and Secret Manager APIs in the existing project. Store the Azure OpenAI key as a secret. Grant `roles/secretmanager.secretAccessor` on that secret to `comp3207-quiplash-516020@appspot.gserviceaccount.com`. Verify build and deploy identity permissions before deploying.
 
 Add an `env_variables` mapping to app.yaml with your actual non-secret values:
 
 ```yaml
 env_variables:
-  AZURE_FUNCTIONS_ENDPOINT: "https://YOUR-FUNCTION-APP.azurewebsites.net/api"
+  BACKEND: "https://YOUR-FUNCTION-APP.azurewebsites.net/api"
   AZURE_OPENAI_ENDPOINT: "https://YOUR-RESOURCE.openai.azure.com"
   AZURE_OPENAI_MODEL: "YOUR-DEPLOYMENT-NAME"
   AZURE_OPENAI_API_VERSION: "YOUR-WORKING-API-VERSION"
   AZURE_OPENAI_API_KEY_SECRET_VERSION: "projects/comp3207-quiplash-516020/secrets/azure-openai-api-key/versions/1"
-  AZURE_FUNCTION_API_KEY_SECRET_VERSION: "projects/comp3207-quiplash-516020/secrets/azure-function-api-key/versions/1"
 ```
 
-Omit the Function key reference if the API does not require a key. Use actual numbered secret versions. Keys are retrieved once before the server listens; access failures stop startup without printing secret contents. Configured secret references override local keys. Local development can continue using an untracked .env file without cloud access. The OpenAI API version is required, not defaulted.
+Use actual numbered secret versions. Keys are retrieved once before the server listens; access failures stop startup without printing secret contents. Configured secret references override local keys. Local development can continue using an untracked .env file without cloud access. The OpenAI API version is required, not defaulted.
 
 Deploy with `npm run gdeploy -- --version=v1`. Use a new version name for subsequent releases. If gcloud is not on PATH, use PowerShell:
 

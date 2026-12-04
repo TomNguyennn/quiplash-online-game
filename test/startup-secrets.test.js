@@ -19,7 +19,6 @@ test('a configured secret replaces a local key and closes its client', async () 
     close: async () => { closed = true; },
   }));
   assert.equal(environment.AZURE_OPENAI_API_KEY, 'cloud');
-  assert.equal(environment.AZURE_FUNCTION_API_KEY, undefined);
   assert.equal(closed, true);
 });
 
