@@ -7,8 +7,9 @@ const TOTAL_ROUNDS = 3;
 
 function createGameState() {
   return {
+    assignedSlots: 0, promptShortage: null, promptNotice: '',
     phase: 'lobby', round: 0, players: [], audience: [], admin: null,
-    submittedPrompts: [], allPrompts: [], usedPrompts: new Set(), prompts: [], promptIndex: 0, scores: {},
+    submittedPrompts: [], usedPrompts: new Set(), prompts: [], promptIndex: 0, scores: {},
   };
 }
 

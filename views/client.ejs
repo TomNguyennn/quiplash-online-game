@@ -98,6 +98,14 @@
                     <p v-for="item in game.cancelled" :key="item.text">Cancelled: {{item.text}} — {{item.reason}}</p>
                     <p v-for="person in game.participants" :key="person.username" v-if="!person.connected">{{person.username}}: {{person.inactive ? 'Inactive' : 'Reconnecting (30 seconds)'}} </p>
                     <button v-if="game.admin === username && game.phase === 'scores'" @click="endGame">End game if fewer than three players remain</button>
+                    <p v-if="game.promptNotice">{{game.promptNotice}}</p>
+                    <section v-if="game.promptShortage" role="status">
+                        <p>{{game.promptShortage.message}}</p>
+                        <div v-if="game.admin === username">
+                            <button class="button secondary" @click="waitForPrompts">Wait for submissions</button>
+                            <button class="button primary" @click="generateMissingPrompts">Generate missing prompts with AI</button>
+                        </div>
+                    </section>
                     <p class="status" role="status">{{gameMessage}}</p>
                 </section>
                 <aside class="card sidebar">

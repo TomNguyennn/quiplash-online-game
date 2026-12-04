@@ -4,8 +4,8 @@ const auth = require('./src/modules/auth-service');
 const promptService = require('./src/modules/prompt-service');
 const playerService = require('./src/modules/player-service');
 const aiPromptService = require('./src/modules/ai-prompt-service');
-const { createGameState, addMember, removeMember, startRound, TOTAL_ROUNDS } = require('./src/game/game-state');
-const { buildPromptPool } = require('./src/game/prompt-pool');
+const { createGameState, addMember, removeMember, TOTAL_ROUNDS } = require('./src/game/game-state');
+const { prepareRound } = require('./src/game/prepare-round');
 
 function attachGame(io) {
   const state = createGameState();
@@ -15,7 +15,7 @@ function attachGame(io) {
 
   function publish() {
     const publicState = {
-      phase: state.phase,
+      promptShortage: state.promptShortage, promptNotice: state.promptNotice, phase: state.phase,
       round: state.round,
       admin: state.admin,
       players: state.players.map(({ username }) => username),
@@ -74,11 +74,6 @@ function attachGame(io) {
         if (!result.ok) return ack(result);
         const submittedPrompt = { text, source: 'game', tags };
         state.submittedPrompts.push(submittedPrompt);
-        const normalizedText = text.trim().toLocaleLowerCase();
-        const alreadyInGame = state.usedPrompts.has(normalizedText)
-          || state.prompts.some(prompt => prompt.text.trim().toLocaleLowerCase() === normalizedText)
-          || state.allPrompts.some(prompt => prompt.text.trim().toLocaleLowerCase() === normalizedText);
-        if (state.phase !== 'lobby' && state.phase !== 'game-over' && !alreadyInGame) state.allPrompts.push(submittedPrompt);
         const member = [...state.players, ...state.audience].find(item => item.username === username);
         if (member) member.submitted = true;
         ack(result);
@@ -86,53 +81,19 @@ function attachGame(io) {
       } catch (error) { ack(failure(error)); }
     });
 
-    socket.on('game:start', async (ack) => {
+    socket.on('game:start', async (options, ack) => {
+      if (typeof options === 'function') { ack = options; options = {}; }
       if (typeof ack !== 'function') return;
-      if (!isAdmin(socket, state)) return ack(failure('Only the admin can start the game.', 403));
-      if (state.phase !== 'lobby' || state.players.length < 3) return ack(failure('At least three players are required.', 400));
-      if (state.players.some(player => !player.submitted)) return ack(failure('Every player must submit a prompt before the game starts.', 400));
+      if (!isAdmin(socket, state) || advancing) return ack(failure('Only the available host can start the game.', 403));
+      if (state.phase !== 'lobby' || state.players.some(player => !player.submitted)) return ack(failure('Every player must submit a prompt before starting.', 400));
+      advancing = true;
       try {
-        const tags = [...new Set(state.submittedPrompts.flatMap(prompt => prompt.tags || []))];
-        const [past, generated] = await Promise.all([
-          tags.length ? promptService.getPrompts(state.players.map(player => player.username), tags) : [],
-          aiPromptService.generatePrompts(10),
-        ]);
-        if (!generated.ok) {
-          const error = new Error(generated.message);
-          error.statusCode = generated.statusCode;
-          throw error;
-        }
-        const oldPrompts = past.flatMap(prompt => (prompt.texts || []).filter(item => item.language === 'en').map(item => ({ text: item.text, source: 'past' })));
-        const promptsPerRound = state.players.length % 2 ? state.players.length : state.players.length / 2;
-        const totalPromptsNeeded = promptsPerRound * TOTAL_ROUNDS;
-        const buildPool = prompts => buildPromptPool({
-          past: oldPrompts,
-          submitted: state.submittedPrompts,
-          generated: prompts,
-          promptsPerRound,
-          rounds: TOTAL_ROUNDS,
-        });
-        state.allPrompts = buildPool(generated.prompts);
-
-        if (state.allPrompts.length < totalPromptsNeeded) {
-          const additional = await aiPromptService.generatePrompts(totalPromptsNeeded - state.allPrompts.length);
-          if (!additional.ok) {
-            const error = new Error(additional.message);
-            error.statusCode = additional.statusCode;
-            throw error;
-          }
-          state.allPrompts = buildPool([...generated.prompts, ...additional.prompts]);
-        }
-
-        if (state.allPrompts.length < totalPromptsNeeded) {
-          throw new Error('Not enough prompts are available to start all game rounds.');
-        }
-        startRound(state, state.allPrompts.splice(0, promptsPerRound));
-        ack({ ok: true, statusCode: 200, message: 'Game started.' });
+        const result = await prepareRound(state, { getPrompts: promptService.getPrompts, generatePrompts: aiPromptService.generatePrompts }, options?.promptShortageAction);
+        ack(result);
         publish();
       } catch (error) { ack(failure(error)); }
+      finally { advancing = false; }
     });
-
     socket.on('answer:submit', ({ promptId, text } = {}, ack) => {
       if (typeof ack !== 'function') return;
       const prompt = state.prompts.find(item => item.id === promptId);
@@ -155,28 +116,19 @@ function attachGame(io) {
       publish();
     });
 
-    socket.on('game:advance', async (ack) => {
+    socket.on('game:advance', async (options, ack) => {
+      if (typeof options === 'function') { ack = options; options = {}; }
       if (typeof ack !== 'function') return;
       if (!isAdmin(socket, state)) return ack(failure('Only the admin can advance the game.', 403));
+      if (advancing) return ack(failure('Game transition already in progress.', 409));
+      advancing = true;
       try {
-        if (advancing) return ack(failure('Game transition already in progress.', 409));
-        advancing = true;
         if (state.phase === 'answers' && state.players.some(player => player.reconnectDeadline && state.prompts.some(prompt => prompt.answerers.includes(player.username) && !prompt.answers[player.username]))) throw new Error('Waiting for disconnected players to reconnect.');
         if (state.phase === 'scores' && state.round < TOTAL_ROUNDS) {
-          if (state.players.some(player => player.reconnectDeadline)) throw new Error('Waiting for reconnect windows to finish.');
-          const players = state.players.filter(player => player.connected);
-          if (players.length < 3) throw new Error('Waiting for at least three players. You can end the game instead.');
-          const needed = players.length % 2 ? players.length : players.length / 2;
-          for (let attempt = 0; state.allPrompts.length < needed && attempt < 2; attempt++) {
-            const generated = await aiPromptService.generatePrompts(needed - state.allPrompts.length);
-            if (!generated.ok) throw new Error(generated.message);
-            for (const prompt of generated.prompts) {
-              const key = prompt.text.trim().toLowerCase();
-              if (!state.usedPrompts.has(key) && !state.allPrompts.some(item => item.text.trim().toLowerCase() === key)) state.allPrompts.push(prompt);
-            }
-          }
-          if (state.allPrompts.length < needed) throw new Error('Not enough unique prompts. Please retry.');
-          if (players.some(player => !player.connected)) throw new Error('Player disconnected while preparing the round. Please retry.');
+          const result = await prepareRound(state, { getPrompts: promptService.getPrompts, generatePrompts: aiPromptService.generatePrompts }, options?.promptShortageAction);
+          ack(result);
+          publish();
+          return;
         }
         const result = advance(state);
         if (result?.finished) {
@@ -220,7 +172,7 @@ function attachGame(io) {
         publish();
       }, 30000));
     });
-    socket.emit('game:state', { phase: state.phase, round: state.round, admin: state.admin, players: state.players.map(p => p.username), audience: state.audience.map(p => p.username), scores: state.scores });
+    socket.emit('game:state', { promptShortage: state.promptShortage, promptNotice: state.promptNotice, phase: state.phase, round: state.round, admin: state.admin, players: state.players.map(p => p.username), audience: state.audience.map(p => p.username), scores: state.scores });
   });
 }
 
@@ -246,14 +198,11 @@ function advance(state) {
       const finalScores = { ...state.scores };
       state.phase = 'game-over';
       return { finished: true, finalScores };
-    } else {
-      const count = state.players.filter(player => player.connected).length;
-      const perRound = count % 2 ? count : count / 2;
-      startRound(state, state.allPrompts.splice(0, perRound));
     }
   } else if (state.phase === 'game-over') {
+    state.assignedSlots = 0; state.promptShortage = null; state.promptNotice = '';
     state.phase = 'lobby'; state.round = 0; state.prompts = []; state.submittedPrompts = [];
-    state.allPrompts = []; state.usedPrompts.clear();
+    state.usedPrompts.clear();
     state.cancelled = [];
     state.players = state.players.filter(player => player.connected);
     state.audience = state.audience.filter(player => player.connected);

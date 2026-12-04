@@ -57,11 +57,14 @@ var app = new Vue({
         submitPrompt() {
             socket.emit('prompt:submit', { text: this.promptText, tags: this.promptTags.split(',').map(tag => tag.trim()).filter(Boolean) }, result => { this.gameMessage = result?.message || 'Prompt submission failed.'; if (result?.ok) this.promptText = ''; });
         },
-        startGame() { socket.emit('game:start', result => { this.gameMessage = result.message; }); },
+        startGame() { this.requestRound('game:start', 'wait'); },
+        requestRound(event, action) { socket.emit(event, { promptShortageAction: action }, result => { this.gameMessage = result.message; }); },
+        generateMissingPrompts() { this.requestRound(this.game.phase === 'lobby' ? 'game:start' : 'game:advance', 'generate'); },
+        waitForPrompts() { this.requestRound(this.game.phase === 'lobby' ? 'game:start' : 'game:advance', 'wait'); },
         submitAnswer(promptId) { socket.emit('answer:submit', { promptId, text: this.answers[promptId] }, result => { this.gameMessage = result.message; if (result.ok) delete this.answers[promptId]; }); },
         vote(answerer) { socket.emit('vote:submit', { promptId: this.game.prompt.id, answerer }, result => { this.gameMessage = result.message; }); },
         endGame() { socket.emit('game:end', result => { this.gameMessage = result.message; }); },
-        advance() { socket.emit('game:advance', result => { this.gameMessage = result.message; }); },
+        advance() { this.requestRound('game:advance', 'wait'); },
     }
 });
 

@@ -30,10 +30,10 @@ test('prompt pool includes an AI prompt and does not repeat prompt text', () => 
     past: [{ text: 'Past prompt', source: 'past' }],
     submitted: [{ text: ' past PROMPT ', source: 'game' }, { text: 'New prompt', source: 'game' }],
     generated: [{ text: 'AI prompt', source: 'ai' }, { text: 'Another AI prompt', source: 'ai' }],
-    promptsPerRound: 2,
-    rounds: 2,
+    slots: 4,
+
   });
 
-  assert.equal(pool[0].source, 'ai');
-  assert.equal(new Set(pool.map(({ text }) => text.trim().toLowerCase())).size, pool.length);
+  assert.equal(pool.prompts.some(prompt => prompt.source === 'ai'), true);
+  assert.equal(new Set(pool.prompts.map(({ text }) => text.trim().toLowerCase())).size, pool.prompts.length);
 });
