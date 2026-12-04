@@ -42,3 +42,26 @@ test('rejects requests when neither endpoint is configured', async context => {
   configureEnvironment(context, {});
   await assert.rejects(apiRequest('player/login'), /BACKEND or AZURE_FUNCTIONS_ENDPOINT is not configured/);
 });
+
+for (const status of [401, 403, 404, 500]) {
+  test(`reports HTTP ${status} when the backend response is not JSON`, async context => {
+    configureEnvironment(context, { BACKEND: 'http://localhost:8181' });
+    context.mock.method(global, 'fetch', async () => ({
+      status,
+      json: async () => { throw new SyntaxError('Unexpected end of JSON input'); },
+    }));
+    await assert.rejects(apiRequest('player/login', 'POST', {}), error => {
+      assert.match(error.message, /Backend request to \/player\/login/);
+      assert.ok(error.message.includes(`HTTP ${status}`));
+      if (status === 401 || status === 403) assert.match(error.message, /API key/);
+      if (status === 404) assert.match(error.message, /route prefix/);
+      return true;
+    });
+  });
+}
+
+test('rejects a JSON null response before callers access its fields', async context => {
+  configureEnvironment(context, { BACKEND: 'http://localhost:8181' });
+  context.mock.method(global, 'fetch', async () => ({ status: 200, json: async () => null }));
+  await assert.rejects(apiRequest('player/login'), /invalid response \(HTTP 200\)/);
+});

@@ -20,9 +20,17 @@ async function apiRequest(route, method = 'GET', body) {
   try {
     data = await response.json();
   } catch {
-    data = null;
+    throw invalidResponse(route, response.status);
   }
+  if (data === null) throw invalidResponse(route, response.status);
   return { response, data };
+}
+
+function invalidResponse(route, status) {
+  let guidance = 'The backend must return a JSON response.';
+  if (status === 401 || status === 403) guidance = 'Check the Azure Functions endpoint and API key configuration.';
+  if (status === 404) guidance = 'Check the backend base URL and route prefix.';
+  return new Error(`Backend request to /${route.replace(/^\//, '')} returned an invalid response (HTTP ${status}). ${guidance}`);
 }
 
 module.exports = apiRequest;
