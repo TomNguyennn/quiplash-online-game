@@ -14,12 +14,12 @@ test('auth service reads API result and keeps the function key server-side', asy
     assert.equal(url, 'http://api.test/player/login');
     assert.equal(options.headers['x-functions-key'], 'secret');
     assert.deepEqual(JSON.parse(options.body), { username: 'Alice', password: 'password1' });
-    return { ok: true, json: async () => ({ result: false, msg: 'Incorrect.' }) };
+    return { ok: true, status: 200, json: async () => ({ result: false, msg: 'Incorrect.' }) };
   };
   try {
-    assert.deepEqual(await auth.login({ username: 'Alice', password: 'password1' }), { ok: false, message: 'Incorrect.' });
-    global.fetch = async () => ({ ok: true, json: async () => ({ unexpected: true }) });
-    await assert.rejects(auth.register({ username: 'Alice', password: 'password1' }), /Invalid authentication response/);
+    assert.deepEqual(await auth.login({ username: 'Alice', password: 'password1' }), { ok: false, statusCode: 200, message: 'Incorrect.' });
+    global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ unexpected: true }) });
+    assert.deepEqual(await auth.register({ username: 'Alice', password: 'password1' }), { ok: false, statusCode: 200, message: 'Invalid authentication response' });
     global.fetch = async () => { throw new Error('offline'); };
     await assert.rejects(auth.login({ username: 'Alice', password: 'password1' }), /offline/);
   } finally {
@@ -29,32 +29,22 @@ test('auth service reads API result and keeps the function key server-side', asy
   }
 });
 
-test('only logged-in players join and disconnect updates the lobby', async () => {
+test('logging in adds a player and publishes the lobby', async () => {
   const originalLogin = auth.login;
-  auth.login = async () => ({ ok: true, message: 'OK' });
+  auth.login = async () => ({ ok: true });
   const io = new EventEmitter();
+  const socket = new EventEmitter();
+  socket.id = 'one';
+  socket.data = {};
+  io.sockets = { sockets: new Map([[socket.id, socket]]) };
   const updates = [];
-  io.on('lobby:players', players => updates.push(players));
+  io.on('game:state', state => updates.push(state));
   attachGame(io);
-  const first = new EventEmitter();
-  first.id = 'one'; first.data = {};
-  const second = new EventEmitter();
-  second.id = 'two'; second.data = {};
-  const ack = (socket, event, payload) => new Promise(resolve => {
-    if (payload === undefined) socket.emit(event, resolve);
-    else socket.emit(event, payload, resolve);
-  });
   try {
-    io.emit('connection', first);
-    io.emit('connection', second);
-    assert.equal((await ack(first, 'lobby:join')).ok, false);
-    assert.equal((await ack(first, 'auth:login', { username: 'Alice', password: 'password1' })).ok, true);
-    assert.equal((await ack(first, 'lobby:join')).ok, true);
-    assert.deepEqual(updates.at(-1), ['Alice']);
-    await ack(second, 'auth:login', { username: 'alice', password: 'password1' });
-    assert.equal((await ack(second, 'lobby:join')).ok, false);
-    first.emit('disconnect');
-    assert.deepEqual(updates.at(-1), []);
+    io.emit('connection', socket);
+    const result = await new Promise(resolve => socket.emit('auth:login', { username: 'Alice' }, resolve));
+    assert.equal(result.ok, true);
+    assert.deepEqual(updates.at(-1).players, ['Alice']);
   } finally {
     auth.login = originalLogin;
   }

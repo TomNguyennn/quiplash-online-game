@@ -1,10 +1,23 @@
 # Use NodeJS on flexible app engine
 runtime: nodejs
 env: flex
+service: default
 
 runtime_config:
-  operating_system: "ubuntu22"
-  runtime_version: "20"
+  operating_system: "ubuntu24"
+  runtime_version: "26"
+
+network:
+  session_affinity: true
+
+skip_files:
+  - ^node_modules/.*
+  - ^\.git/.*
+  - ^\.env.*
+  - ^.*\.env$
+  - ^\.(aws|codex|agents|azurite|venv)/.*
+  - ^Quiplashnn1c23/.*
+  - ^test/.*
 
 # Only use one instance
 manual_scaling:
@@ -16,3 +29,10 @@ resources:
   memory_gb: 0.5
   disk_size_gb: 10
 
+env_variables:
+  AZURE_FUNCTIONS_ENDPOINT: "https://quiplash-of-tom-eke6dxcphfb9cpc6.francecentral-01.azurewebsites.net"
+  AZURE_OPENAI_ENDPOINT: "https://quiplash-prompt-generator.openai.azure.com/"
+  AZURE_OPENAI_MODEL: "gpt-5.4-nano"
+  AZURE_OPENAI_API_VERSION: "2024-12-01-preview"
+  AZURE_OPENAI_API_KEY_SECRET_VERSION: "projects/1035383532230/secrets/azure-openai-api-key/versions/1"
+  AZURE_FUNCTION_API_KEY_SECRET_VERSION: "projects/1035383532230/secrets/azure-function-api-key/versions/1"

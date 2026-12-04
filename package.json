@@ -4,16 +4,18 @@
   "description": "ECS Example Game",
   "main": "app.js",
   "engines": {
-    "node": "24.x || 26.x"
+    "node": "26.x"
   },
   "scripts": {
     "start": "node app.js",
-    "gdeploy": "gcloud app deploy --version test",
+    "test": "node --test",
+    "gdeploy": "gcloud app deploy app.yaml --project=comp3207-quiplash-516020",
     "hdeploy": "git push heroku master"
   },
   "author": "Oli Bills",
   "license": "ECS",
   "dependencies": {
+    "@google-cloud/secret-manager": "^8.0.0",
     "dotenv": "^18.0.8",
     "ejs": "^3.1.10",
     "express": "^4.22.3",

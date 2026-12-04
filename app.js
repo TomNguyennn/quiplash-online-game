@@ -26,7 +26,8 @@ app.get('/display', (req, res) => {
 });
 
 //Start the server
-function startServer() {
+async function startServer() {
+    await require('./server/startup-secrets').loadStartupSecrets();
     const PORT = process.env.PORT || 8080;
     server.listen(PORT, () => {
         console.log(`Server listening on port ${PORT}`);
@@ -56,7 +57,10 @@ io.on('connection', socket => {
 
 //Start server
 if (module === require.main) {
-  startServer();
+  startServer().catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
 }
 
 module.exports = server;
