@@ -2,21 +2,24 @@
 
 const { AzureOpenAI } = require('openai');
 
+const AZURE_OPENAI_API_VERSION = '2024-12-01-preview';
+const AZURE_OPENAI_MODEL = 'gpt-5.4-nano';
+
 async function generatePrompts(count) {
   let data;
   try {
-    for (const name of ['AZURE_OPENAI_ENDPOINT', 'AZURE_OPENAI_MODEL', 'AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_API_VERSION']) {
+    for (const name of ['AI_URL', 'AI_KEY']) {
       if (!process.env[name]) throw new Error(`${name} is not configured`);
     }
     const client = new AzureOpenAI({
-      endpoint: process.env.AZURE_OPENAI_ENDPOINT,
-      apiKey: process.env.AZURE_OPENAI_API_KEY,
-      apiVersion: process.env.AZURE_OPENAI_API_VERSION,
+      endpoint: process.env.AI_URL,
+      apiKey: process.env.AI_KEY,
+      apiVersion: AZURE_OPENAI_API_VERSION,
       timeout: 30000,
       maxRetries: 0,
     });
     const response = await client.chat.completions.create({
-      model: process.env.AZURE_OPENAI_MODEL,
+      model: AZURE_OPENAI_MODEL,
       messages: [
         { role: 'system', content: 'You write clean, witty questions for a game where players compete to give the funniest answer. Return a JSON object with a prompts array.' },
         { role: 'user', content: `Create ${count} fun questions using only general knowledge. Each question must be 20-100 characters.` },

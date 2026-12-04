@@ -16,7 +16,7 @@ function configureEnvironment(context, values) {
 
 for (const backend of ['http://localhost:8181', 'http://localhost:8181/']) {
   test('uses local backend without leaking an Azure key: ' + backend, async context => {
-    configureEnvironment(context, { BACKEND: backend, AZURE_FUNCTION_API_KEY: 'test-key' });
+    configureEnvironment(context, { BACKEND: backend, AZURE_FUNCTIONS_ENDPOINT: 'https://ignored.example', AZURE_FUNCTION_API_KEY: 'test-key' });
     context.mock.method(global, 'fetch', async (url, options) => {
       assert.equal(url, 'http://localhost:8181/player/login');
       assert.equal(options.headers['x-functions-key'], undefined);
@@ -26,21 +26,9 @@ for (const backend of ['http://localhost:8181', 'http://localhost:8181/']) {
   });
 }
 
-for (const key of [undefined, 'test-key']) {
-  test('prefers Azure endpoint with optional key: ' + Boolean(key), async context => {
-    configureEnvironment(context, { BACKEND: 'http://localhost:8181', AZURE_FUNCTIONS_ENDPOINT: 'https://example.azurewebsites.net/api/', AZURE_FUNCTION_API_KEY: key });
-    context.mock.method(global, 'fetch', async (url, options) => {
-      assert.equal(url, 'https://example.azurewebsites.net/api/player/login');
-      assert.equal(options.headers['x-functions-key'], key);
-      return { json: async () => ({ result: true }) };
-    });
-    await apiRequest('/player/login');
-  });
-}
-
-test('rejects requests when neither endpoint is configured', async context => {
-  configureEnvironment(context, {});
-  await assert.rejects(apiRequest('player/login'), /BACKEND or AZURE_FUNCTIONS_ENDPOINT is not configured/);
+test('rejects requests when BACKEND is missing despite a legacy endpoint', async context => {
+  configureEnvironment(context, { AZURE_FUNCTIONS_ENDPOINT: 'https://ignored.example' });
+  await assert.rejects(apiRequest('player/login'), /BACKEND is not configured/);
 });
 
 for (const status of [401, 403, 404, 500]) {
@@ -53,7 +41,7 @@ for (const status of [401, 403, 404, 500]) {
     await assert.rejects(apiRequest('player/login', 'POST', {}), error => {
       assert.match(error.message, /Backend request to \/player\/login/);
       assert.ok(error.message.includes(`HTTP ${status}`));
-      if (status === 401 || status === 403) assert.match(error.message, /API key/);
+      if (status === 401 || status === 403) assert.match(error.message, /BACKEND configuration/);
       if (status === 404) assert.match(error.message, /route prefix/);
       return true;
     });

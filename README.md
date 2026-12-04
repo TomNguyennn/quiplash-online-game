@@ -1,6 +1,6 @@
 # Quiplash by Tom
 
-Run `npm install` and `npm start`, then open `http://localhost:8080`. Set `BACKEND=http://localhost:8181` in `.env` for a separately running local Part 1 API backend. Configure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, and `AZURE_OPENAI_MODEL` (the deployment name) for prompt generation in the Node server; `AZURE_OPENAI_API_VERSION` must be set to the API version supported by your deployment. Set `PORT` to change the game server port.
+Run `npm install` and `npm start`, then open `http://localhost:8080`. Set `BACKEND=http://localhost:8181` in `.env` for a separately running local Part 1 API backend. Configure `AI_URL` and `AI_KEY` in `.env` for Azure OpenAI prompt generation. The model is fixed in code to `gpt-5.4-nano` and the API version to `2024-12-01-preview`; environment variables cannot override them. Set `PORT` to change the game server port.
 
 All participants log in through Socket.IO. The server assigns up to eight players and then audience. Players must each submit a prompt before the admin can start. The admin advances answers, voting, results, and scores through three rounds. The server broadcasts `game:state` and sends private assignments in `game:private`. Disconnects retain membership for 30 seconds to allow the same account to reconnect. Game state is in memory, so run one server instance.
 
@@ -12,20 +12,7 @@ The existing project is `comp3207-quiplash-516020`, in `europe-west2`. Do not cr
 
 Run `npm ci` and `npm test`. On PowerShell systems that block npm.ps1, use `npm.cmd`.
 
-Enable App Engine Admin, Cloud Build, and Secret Manager APIs in the existing project. Store the Azure OpenAI key as a secret. Grant `roles/secretmanager.secretAccessor` on that secret to `comp3207-quiplash-516020@appspot.gserviceaccount.com`. Verify build and deploy identity permissions before deploying.
-
-Add an `env_variables` mapping to app.yaml with your actual non-secret values:
-
-```yaml
-env_variables:
-  BACKEND: "https://YOUR-FUNCTION-APP.azurewebsites.net/api"
-  AZURE_OPENAI_ENDPOINT: "https://YOUR-RESOURCE.openai.azure.com"
-  AZURE_OPENAI_MODEL: "YOUR-DEPLOYMENT-NAME"
-  AZURE_OPENAI_API_VERSION: "YOUR-WORKING-API-VERSION"
-  AZURE_OPENAI_API_KEY_SECRET_VERSION: "projects/comp3207-quiplash-516020/secrets/azure-openai-api-key/versions/1"
-```
-
-Use actual numbered secret versions. Keys are retrieved once before the server listens; access failures stop startup without printing secret contents. Configured secret references override local keys. Local development can continue using an untracked .env file without cloud access. The OpenAI API version is required, not defaulted.
+The current configuration is for local testing. `.env` is excluded from deployment. Before deploying again, configure a publicly reachable `BACKEND` and securely supply `AI_KEY` in the runtime environment; `AI_URL` remains in `app.yaml`. Do not commit the AI key. Startup Secret Manager loading has been removed. A deployed service cannot reach the tester on your computer through `localhost:8181`.
 
 Deploy with `npm run gdeploy -- --version=v1`. Use a new version name for subsequent releases. If gcloud is not on PATH, use PowerShell:
 
@@ -41,8 +28,12 @@ Run `node scripts/check-deployment.cjs` to verify the public pages and secure So
 
 Prompt selection is performed at the start of every round. The target is half past API prompts and half new prompts (current player/audience submissions plus fresh AI). Odd totals alternate the extra slot across rounds. One unique AI prompt is required in the first round. Current-game submissions returned by the API count only as new, and assigned text cannot repeat. If past prompts are unavailable, new prompts fill those slots and the host sees a notice. If more new prompts are needed, the host can wait for submissions or explicitly request AI generation. API failures and failed round preparation leave the round unchanged. Late submissions become eligible for the next round.
 
-### Switching API backends
+### Local configuration
 
-For local testing, set `BACKEND=http://localhost:8181` and leave `AZURE_FUNCTIONS_ENDPOINT` unset or empty. To use Azure Functions, set `AZURE_FUNCTIONS_ENDPOINT` to its API base URL (including `/api` if required) and optionally set `AZURE_FUNCTION_API_KEY`. The Azure endpoint takes precedence over `BACKEND`; its key is sent only when that endpoint is selected. Restart the app after changing `.env`.
+```env
+BACKEND=http://localhost:8181
+AI_URL=https://YOUR-RESOURCE.openai.azure.com/
+AI_KEY=your-ai-key
+```
 
-For cloud secret loading, set `AZURE_FUNCTION_API_KEY_SECRET_VERSION` to the Secret Manager version resource. It is loaded only when `AZURE_FUNCTIONS_ENDPOINT` is configured.
+Start the tester separately on port 8181, then run `npm start` (or `npm.cmd start` in PowerShell). Restart the app after editing `.env`. The API client uses only `BACKEND` and sends no backend API key.

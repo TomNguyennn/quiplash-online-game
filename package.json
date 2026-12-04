@@ -7,6 +7,7 @@
     "node": "26.x"
   },
   "scripts": {
+    "players:open": "node scripts/open-players.cjs",
     "start": "node app.js",
     "test": "node --test",
     "gdeploy": "gcloud app deploy app.yaml --project=comp3207-quiplash-516020",
@@ -15,11 +16,13 @@
   "author": "Oli Bills",
   "license": "ECS",
   "dependencies": {
-    "@google-cloud/secret-manager": "^8.0.0",
     "dotenv": "^18.0.8",
     "ejs": "^3.1.10",
     "express": "^4.22.3",
     "openai": "^5.23.2",
     "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.2"
   }
 }

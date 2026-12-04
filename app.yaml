@@ -30,9 +30,4 @@ resources:
   disk_size_gb: 10
 
 env_variables:
-  AZURE_FUNCTIONS_ENDPOINT: "https://quiplash-of-tom-eke6dxcphfb9cpc6.francecentral-01.azurewebsites.net"
-  AZURE_FUNCTION_API_KEY_SECRET_VERSION: "projects/1035383532230/secrets/azure-function-api-key/versions/1"
-  AZURE_OPENAI_ENDPOINT: "https://quiplash-prompt-generator.openai.azure.com/"
-  AZURE_OPENAI_MODEL: "gpt-5.4-nano"
-  AZURE_OPENAI_API_VERSION: "2024-12-01-preview"
-  AZURE_OPENAI_API_KEY_SECRET_VERSION: "projects/1035383532230/secrets/azure-openai-api-key/versions/1"
+  AI_URL: "https://quiplash-prompt-generator.openai.azure.com/"

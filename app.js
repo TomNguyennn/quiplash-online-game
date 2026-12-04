@@ -21,20 +21,20 @@ app.get('/', (req, res) => {
   res.render('client');
 });
 //Start the server
-async function startServer() {
-    await require('./server/startup-secrets').loadStartupSecrets();
-    const PORT = process.env.PORT || 8080;
-    server.listen(PORT, () => {
-        console.log(`Server listening on port ${PORT}`);
+function startServer() {
+    const port = process.env.PORT || 8080;
+    server.on('error', error => {
+        console.error(error.message);
+        process.exitCode = 1;
+    });
+    server.listen(port, () => {
+        console.log(`Server listening on port ${port}`);
     });
 }
 
 //Start server
 if (module === require.main) {
-  startServer().catch(error => {
-    console.error(error.message);
-    process.exitCode = 1;
-  });
+  startServer();
 }
 
 module.exports = server;
