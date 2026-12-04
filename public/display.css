@@ -1,0 +1,5 @@
+.display-shell { max-width: 1400px; font-size: clamp(20px, 2vw, 32px); }
+.display-shell .card { margin: 24px 0; }
+.display-shell h2 { font-size: 1.5em; }
+.display-shell p, .display-shell a { overflow-wrap: anywhere; }
+.display-answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 24px; }

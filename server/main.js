@@ -7,14 +7,24 @@ const aiPromptService = require('./src/modules/ai-prompt-service');
 const { createGameState, addMember, removeMember, TOTAL_ROUNDS } = require('./src/game/game-state');
 const { advance, visibleScores, finishGame } = require('./src/game/game-lifecycle');
 const { prepareRound } = require('./src/game/prepare-round');
+const { buildDisplayState } = require('./src/game/display-state');
 
 function attachGame(io) {
-  const state = createGameState();
+  let state = createGameState();
+  const display = io.of ? io.of('/display') : null;
+  display?.on('connection', socket => socket.emit('display:state', buildDisplayState(state)));
   const connections = new Map();
   const disconnectTimers = new Map();
   let advancing = false;
 
+  function resetEmptyGame() {
+    if (advancing || connections.size || disconnectTimers.size) return;
+    state = createGameState();
+    publish();
+  }
+
   function publish() {
+    display?.emit('display:state', buildDisplayState(state));
     const publicState = {
       promptShortage: state.promptShortage, promptNotice: state.promptNotice, phase: state.phase,
       round: state.round, isLastPrompt: state.promptIndex === state.prompts.length - 1,
@@ -74,10 +84,12 @@ function attachGame(io) {
       if (typeof ack !== 'function') return;
       const username = socket.data.username;
       if (!username) return ack(failure('Log in first.', 401));
+      const submittedGame = state;
       try {
         const result = await promptService.submitPrompt({ username, text, tags });
+        if (submittedGame !== state) return ack(failure('The game has reset. Join the lobby again.', 409));
         if (!result.ok) return ack(result);
-        const submittedPrompt = { text, source: 'game', tags };
+        const submittedPrompt = { text, source: 'game', tags, username };
         state.submittedPrompts.push(submittedPrompt);
         const member = [...state.players, ...state.audience].find(item => item.username === username);
         if (member) member.submitted = true;
@@ -97,7 +109,7 @@ function attachGame(io) {
         ack(result);
         publish();
       } catch (error) { ack(failure(error)); }
-      finally { advancing = false; }
+      finally { advancing = false; resetEmptyGame(); }
     });
     socket.on('answer:submit', ({ promptId, text } = {}, ack) => {
       if (typeof ack !== 'function') return;
@@ -142,7 +154,7 @@ function attachGame(io) {
         }
         ack({ ok: true, statusCode: 200, message: `Game moved to ${state.phase}.` }); publish();
       } catch (error) { ack(failure(error)); }
-      finally { advancing = false; }
+      finally { advancing = false; resetEmptyGame(); }
     });
 
     socket.on('game:end', async ack => {
@@ -155,7 +167,7 @@ function attachGame(io) {
         await persistFinalScores(result.finalScores);
         ack({ ok: true, message: 'Game ended.' });
       } catch (error) { ack(failure(error)); }
-      finally { advancing = false; }
+      finally { advancing = false; resetEmptyGame(); }
     });
 
     socket.on('disconnect', () => {
@@ -174,6 +186,7 @@ function attachGame(io) {
         else member.inactive = true;
         if (state.admin === username) state.admin = state.players.find(player => player.connected)?.username || null;
         disconnectTimers.delete(username.toLowerCase());
+        resetEmptyGame();
         publish();
       }, 30000));
     });

@@ -37,3 +37,11 @@ AI_KEY=your-ai-key
 ```
 
 Start the tester separately on port 8181, then run `npm start` (or `npm.cmd start` in PowerShell). Restart the app after editing `.env`. The API client uses only `BACKEND` and sends no backend API key.
+# Shared display
+
+Open `/display` on a projector or shared screen. It needs no login and does not occupy a player slot. Players use `/` on their own devices.
+
+Optionally set `JOIN_URL=https://your-app.appspot.com/` in the environment to control the joining address shown on the display. Without it, the display uses its current website origin. For phones on your local network, open the site using the server computer's reachable network address or configure that address as `JOIN_URL`; `localhost` only refers to the device viewing it. Room codes are not required.
+
+
+When all players and audience members disconnect, the game resets to an empty lobby after every 30-second reconnect window expires. Display connections do not prevent reset. A pending game transition finishes before reset; an abandoned game does not trigger final-score saving.

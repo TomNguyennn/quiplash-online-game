@@ -20,6 +20,17 @@ app.use('/static', express.static('public'));
 app.get('/', (req, res) => {
   res.render('client');
 });
+app.get('/display', (req, res) => {
+  const joinUrl = process.env.JOIN_URL || '';
+  if (joinUrl) {
+    try {
+      if (!['http:', 'https:'].includes(new URL(joinUrl).protocol)) throw new Error('Invalid protocol');
+    } catch {
+      return res.status(500).send('JOIN_URL must be an absolute HTTP or HTTPS URL.');
+    }
+  }
+  res.render('display', { joinUrl });
+});
 //Start the server
 function startServer() {
     const port = process.env.PORT || 8080;
