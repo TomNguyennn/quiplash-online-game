@@ -11,6 +11,7 @@ import azure.functions as func
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_DIR))
+from utils.passwords import hash_password
 
 ENVIRONMENT = {
     "AzureCosmosDBConnectionString": "AccountEndpoint=https://example.com/;AccountKey=fake-key;",
@@ -44,7 +45,9 @@ class LoginPlayerTests(unittest.TestCase):
         return json.loads(response.get_body())
 
     def test_logs_in_with_case_insensitive_username(self):
-        self.container.query_items.return_value = iter(("player-id",))
+        self.container.query_items.return_value = iter(({
+            "id": "player-id", "password_hash": hash_password("pythonrulz")
+        },))
 
         response = function_app.login_player(self.request())
 
@@ -52,7 +55,7 @@ class LoginPlayerTests(unittest.TestCase):
         self.assertEqual({"result": True, "msg": "OK"}, self.body(response))
         parameters = self.container.query_items.call_args.kwargs["parameters"]
         self.assertEqual("luisx", parameters[0]["value"])
-        self.assertEqual("pythonrulz", parameters[1]["value"])
+        self.assertEqual(1, len(parameters))
 
     def test_rejects_incorrect_credentials(self):
         self.container.query_items.return_value = iter(())

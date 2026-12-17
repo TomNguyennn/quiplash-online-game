@@ -55,6 +55,8 @@ class RegisterPlayerTests(unittest.TestCase):
         self.assertEqual(0, saved_player["games_played"])
         self.assertEqual(0, saved_player["total_score"])
         self.assertTrue(saved_player["id"])
+        self.assertNotIn("password", saved_player)
+        self.assertTrue(saved_player["password_hash"].startswith("pbkdf2_sha256$600000$"))
 
     def test_accepts_length_boundaries(self):
         for username, password in (

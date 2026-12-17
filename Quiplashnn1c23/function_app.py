@@ -12,6 +12,7 @@ from azure.cosmos.exceptions import CosmosHttpResponseError, CosmosResourceNotFo
 from pydantic import ValidationError
 
 from utils.Player import Player
+from utils.passwords import hash_password, verify_password
 from utils.Prompt import (
     Prompt,
     PromptCreateInput,
@@ -146,7 +147,9 @@ def register_player(req: HttpRequest) -> HttpResponse:
         if existing_player is not None:
             return response(False, "Username already exists.")
 
-        player_container.create_item(player.model_dump())
+        stored_player = player.model_dump(exclude={"password"})
+        stored_player["password_hash"] = hash_password(player.password)
+        player_container.create_item(stored_player)
     except CosmosHttpResponseError:
         logging.exception("Cosmos DB error while registering player")
         return response(False, "Server error", 500)
@@ -169,10 +172,9 @@ def login_player(req: HttpRequest) -> HttpResponse:
 
     try:
         player = next(iter(player_container.query_items(
-            query="SELECT TOP 1 VALUE c.id FROM c WHERE LOWER(c.username) = @username AND c.password = @password",
+            query="SELECT TOP 1 c.id, c.password_hash FROM c WHERE LOWER(c.username) = @username",
             parameters=[
-                {"name": "@username", "value": data["username"].lower()},
-                {"name": "@password", "value": data["password"]}
+                {"name": "@username", "value": data["username"].lower()}
             ],
             enable_cross_partition_query=True
         )), None)
@@ -180,7 +182,7 @@ def login_player(req: HttpRequest) -> HttpResponse:
         logging.exception("Cosmos DB error while logging in player")
         return response(False, "Server error", 500)
 
-    if player is None:
+    if player is None or not verify_password(data["password"], player.get("password_hash")):
         return response(False, "Username or password incorrect.")
 
     return response(True, "OK")
