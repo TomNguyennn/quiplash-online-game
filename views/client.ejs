@@ -25,6 +25,17 @@
                 </form>
                 <p v-if="authMessage" class="status" role="alert">{{authMessage}}</p>
             </section>
+            <section v-else-if="!roomJoined" class="card login-card welcome-card">
+                <p class="eyebrow">WELCOME TO QUIPLASH</p>
+                <h2>Play together</h2>
+                <p class="intro">Create a room or join one with a six-character code. Players submit funny prompts, answer prompts from other players, then vote for the funniest answers. The room host starts each round and reveals the results.</p>
+                <div class="button-row"><button class="button primary" :disabled="roomPending" @click="createRoom">Create a room</button></div>
+                <form @submit.prevent="joinRoom" class="prompt-form">
+                    <label>Room code<input v-model.trim="roomCodeInput" minlength="6" maxlength="6" autocapitalize="characters" autocomplete="off" required></label>
+                    <button class="button secondary" :disabled="roomPending" type="submit">Join a room</button>
+                </form>
+                <p v-if="roomMessage" class="status" role="status">{{roomMessage}}</p>
+            </section>
             <div v-else class="game-layout" :class="{ 'final-layout': game.phase === 'game-over' }">
                 <dialog v-if="game.phase === 'game-over'" ref="podiumDialog" class="podium-dialog" aria-labelledby="podium-title" @cancel.prevent="closeCelebration">
                     <div class="confetti" aria-hidden="true"><i v-for="piece in 40" :key="piece" :style="{ '--piece': piece }"></i></div>

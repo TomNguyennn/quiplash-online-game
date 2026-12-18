@@ -4,13 +4,23 @@ const { randomBytes, randomUUID } = require('node:crypto');
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_ATTEMPTS = 8;
+const ROOM_CODE_SPACE = CODE_ALPHABET.length ** 6;
 
 function createRoomService(container) {
   function createCode() {
-    return Array.from(randomBytes(6), byte => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join('');
+    const limit = Math.floor(256 / CODE_ALPHABET.length) * CODE_ALPHABET.length;
+    let code = '';
+    while (code.length < 6) {
+      for (const byte of randomBytes(16)) {
+        if (byte >= limit) continue;
+        code += CODE_ALPHABET[byte % CODE_ALPHABET.length];
+        if (code.length === 6) break;
+      }
+    }
+    return code;
   }
 
-  return {
+  const service = {
     async create(host) {
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
         const code = createCode();
@@ -53,7 +63,54 @@ function createRoomService(container) {
         throw error;
       }
     },
+    async disconnect(code, playerId, now = Date.now()) {
+      return updateMember(code, playerId, member => {
+        member.connected = false;
+        member.reconnectDeadline = now + 5 * 60 * 1000;
+      });
+    },
+    async reconnect(code, playerId, now = Date.now()) {
+      return updateMember(code, playerId, member => {
+        if (!member.reconnectDeadline || member.reconnectDeadline < now) {
+          throw Object.assign(new Error('Reconnect window expired.'), { statusCode: 410 });
+        }
+        member.connected = true;
+        delete member.reconnectDeadline;
+      });
+    },
+    async expireReservations(code, now = Date.now()) {
+      const room = await this.findByCode(code);
+      if (!room) return undefined;
+      const members = [...room.state.players, ...room.state.audience];
+      const expired = members.filter(member => !member.connected &&
+        typeof member.reconnectDeadline === 'number' && member.reconnectDeadline <= now);
+      if (!expired.length) return room;
+      room.state.players = room.state.players.filter(member => !expired.includes(member));
+      room.state.audience = room.state.audience.filter(member => !expired.includes(member));
+      try {
+        return (await container.item(room.id, room.code).replace(room, { ifMatch: room._etag })).resource;
+      } catch (error) {
+        if (error.code === 412) throw Object.assign(new Error('Room changed; retry expiration.'), { statusCode: 409 });
+        throw error;
+      }
+    },
   };
+  return service;
+
+  async function updateMember(code, playerId, update) {
+    const room = await service.findByCode(code);
+    if (!room) throw Object.assign(new Error('Room not found.'), { statusCode: 404 });
+    const member = [...room.state.players, ...room.state.audience].find(value => value.id === playerId);
+    if (!member) throw Object.assign(new Error('Room membership not found.'), { statusCode: 404 });
+    update(member);
+    try {
+      const { resource } = await container.item(room.id, room.code).replace(room, { ifMatch: room._etag });
+      return { room: resource, member };
+    } catch (error) {
+      if (error.code === 412) throw Object.assign(new Error('Room changed; retry the request.'), { statusCode: 409 });
+      throw error;
+    }
+  }
 }
 
-module.exports = { createRoomService };
+module.exports = { createRoomService, ROOM_CODE_SPACE };

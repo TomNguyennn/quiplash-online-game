@@ -59,6 +59,12 @@ function createSessionService({ store, secret, now = () => Math.floor(Date.now()
       const session = await authenticate(token);
       await store.revoke(session.id);
     },
+    async reserveRoomCreation(sessionId) {
+      return store.reserveRoomCreation(sessionId);
+    },
+    async setCreatedRoom(sessionId, code) {
+      return store.setCreatedRoom(sessionId, code);
+    },
   };
 }
 

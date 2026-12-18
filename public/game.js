@@ -10,6 +10,7 @@ var app = new Vue({
         username: '',
         password: '',
         authenticated: false,
+        roomJoined: false, roomPending: false, roomMessage: '', roomCode: '', roomCodeInput: '',
         players: [],
         authMessage: '',
         game: { phase: 'lobby', players: [], audience: [], scores: {}, winners: [] },
@@ -117,6 +118,27 @@ var app = new Vue({
         },
         register() { return this.requestAuthentication('register'); },
         login() { return this.requestAuthentication('login'); },
+        async createRoom() { return this.requestRoom('/rooms', 'POST'); },
+        async joinRoom() {
+            const code = this.roomCodeInput.toUpperCase();
+            return this.requestRoom('/rooms/' + encodeURIComponent(code) + '/join', 'POST');
+        },
+        async requestRoom(url, method) {
+            if (this.roomPending) return;
+            this.roomPending = true;
+            this.roomMessage = 'Connecting to room…';
+            try {
+                const response = await fetch(url, { method, headers: { 'X-Quiplash-Request': '1' } });
+                const result = await response.json();
+                if (!response.ok || !result.ok) { this.roomMessage = result.message || 'Could not open the room.'; return; }
+                this.roomCode = result.code;
+                this.roomMessage = `Room ${result.code} ready. Joining the game…`;
+                socket.disconnect();
+                socket.connect();
+                this.roomJoined = true;
+            } catch { this.roomMessage = 'Could not reach the room service. Please retry.'; }
+            finally { this.roomPending = false; }
+        },
         submitPrompt() {
             this.send('prompt:submit', { text: this.promptText, tags: this.promptTags.split(',').map(tag => tag.trim()).filter(Boolean) }, result => { this.notify(result, 'Prompt submitted.'); if (result?.ok) { this.promptText = ''; this.promptTags = ''; this.closePrompt(); } });
         },

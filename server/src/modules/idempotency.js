@@ -15,19 +15,33 @@ async function executeIdempotently(container, { key, actorId, operation, input, 
   const id = createHash('sha256').update(`${actorId}:${operation}:${key}`).digest('hex');
   const requestHash = fingerprint(input);
   const partition = operation.roomId || actorId;
+  const receipt = { id, partition, actorId, operation: operation.name || operation,
+    requestHash, status: 'pending', createdAt: Date.now(), ttl: 86400 };
   try {
-    const result = await execute();
-    const receipt = { id, partition, actorId, operation: operation.name || operation,
-      requestHash, status: 'completed', result, ttl: 86400 };
     await container.items.create(receipt);
-    return result;
   } catch (error) {
     if (error.code !== 409) throw error;
     const { resource } = await container.item(id, partition).read();
     if (resource.requestHash !== requestHash) {
       throw Object.assign(new Error('Idempotency key was already used for different input.'), { statusCode: 409 });
     }
+    if (resource.status !== 'completed') {
+      throw Object.assign(new Error('Operation is still processing. Retry with the same key.'), { statusCode: 409 });
+    }
     return resource.result;
+  }
+
+  try {
+    const result = await execute();
+    receipt.status = 'completed';
+    receipt.result = result;
+    await container.item(id, partition).replace(receipt);
+    return result;
+  } catch (error) {
+    receipt.status = 'failed';
+    receipt.errorCode = error.statusCode || 500;
+    try { await container.item(id, partition).replace(receipt); } catch { /* Preserve the original operation error. */ }
+    throw error;
   }
 }
 

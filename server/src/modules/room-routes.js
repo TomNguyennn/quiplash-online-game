@@ -21,7 +21,11 @@ function createRoomRoutes({ rooms, sessions, origin }) {
   });
   router.post('/', async (request, response) => {
     try {
+      const reserved = await sessions.reserveRoomCreation(request.session.id);
+      if (!reserved) return response.status(409).json({ ok: false,
+        message: 'This session has already created a room. You can still join another room.' });
       const room = await rooms.create(request.session);
+      await sessions.setCreatedRoom(request.session.id, room.code);
       response.status(201).json({ ok: true, code: room.code, roomId: room.roomId });
     } catch {
       response.status(503).json({ ok: false, message: 'Could not create a room.' });
@@ -36,6 +40,22 @@ function createRoomRoutes({ rooms, sessions, origin }) {
       response.status(error.statusCode || 503).json({ ok: false,
         message: error.statusCode === 404 ? 'Room not found.' : error.statusCode === 409
           ? error.message : 'Could not join room.' });
+    }
+  });
+  router.post('/:code/disconnect', async (request, response) => {
+    try {
+      const result = await rooms.disconnect(request.params.code, request.session.playerId);
+      response.json({ ok: true, reconnectDeadline: result.member.reconnectDeadline });
+    } catch (error) {
+      response.status(error.statusCode || 503).json({ ok: false, message: error.message });
+    }
+  });
+  router.post('/:code/reconnect', async (request, response) => {
+    try {
+      const result = await rooms.reconnect(request.params.code, request.session.playerId);
+      response.json({ ok: true, code: result.room.code, role: result.member.role });
+    } catch (error) {
+      response.status(error.statusCode || 503).json({ ok: false, message: error.message });
     }
   });
   return router;

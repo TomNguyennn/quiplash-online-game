@@ -8,10 +8,9 @@ const app = express();
 const { configureSessions } = require('./server/src/modules/session-config');
 const { createSessionRoutes, readSessionToken } = require('./server/src/modules/session-routes');
 const { createRoomRoutes } = require('./server/src/modules/room-routes');
-const { createRoomService } = require('./server/src/modules/room-service');
 const configuration = configureSessions();
 app.use('/auth', createSessionRoutes({ ...configuration, auth: require('./server/src/modules/auth-service') }));
-app.use('/rooms', createRoomRoutes({ ...configuration, rooms: createRoomService(configuration.rooms) }));
+app.use('/rooms', createRoomRoutes(configuration));
 
 //Setup socket.io
 const server = require('http').Server(app);

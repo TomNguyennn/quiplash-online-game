@@ -3,6 +3,7 @@
 const { CosmosClient } = require('@azure/cosmos');
 const { createSessionService } = require('./session-service');
 const { createSessionStore } = require('./session-store');
+const { createRoomService } = require('./room-service');
 
 function configureSessions(environment = process.env) {
   const required = ['AZURE_COSMOS_DB_CONNECTION_STRING', 'DATABASE_NAME', 'SESSION_JWT_SECRET', 'APP_ORIGIN'];
@@ -19,7 +20,7 @@ function configureSessions(environment = process.env) {
   const container = database.container('sessions');
   const sessions = createSessionService({ store: createSessionStore(container), secret: environment.SESSION_JWT_SECRET });
   const rooms = database.container('rooms');
-  return { sessions, rooms, origin: origin.origin, close: () => client.dispose() };
+  return { sessions, rooms: createRoomService(rooms), origin: origin.origin, close: () => client.dispose() };
 }
 
 module.exports = { configureSessions };
