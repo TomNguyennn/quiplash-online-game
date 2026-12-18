@@ -52,7 +52,10 @@ var app = new Vue({
             this.players = [];
             this.game = { phase: 'lobby', players: [], audience: [], scores: {}, winners: [] };
             const leavingSocket = socket;
-            leavingSocket.timeout(2000).emit('game:quit', () => leavingSocket.disconnect());
+            leavingSocket.timeout(2000).emit('game:quit', async () => {
+                try { await fetch('/auth/logout', { method: 'POST', headers: { 'X-Quiplash-Request': '1' } }); }
+                finally { leavingSocket.disconnect(); }
+            });
         },
         joinAgain() {
             socket.disconnect();
@@ -97,21 +100,23 @@ var app = new Vue({
         },
         openPrompt() { this.previousFocus = document.activeElement; this.promptModal = true; this.$nextTick(() => document.querySelector('.prompt-overlay input')?.focus()); },
         closePrompt() { this.promptModal = false; this.previousFocus?.focus(); },
-        register() {
-            this.send('auth:register', { username: this.username, password: this.password }, result => {
-                this.password = '';
-                this.authMessage = result?.ok ? 'Account created. You can now log in.' : result?.message || 'Registration failed.'; if (result?.ok) setTimeout(() => { this.authMessage = ''; }, 3000);
-            });
+        async requestAuthentication(action) {
+            if (this.pending) return;
+            this.pending = true;
+            try {
+                const response = await fetch('/auth/' + action, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Quiplash-Request': '1' },
+                    body: JSON.stringify({ username: this.username, password: this.password }),
+                });
+                const result = await response.json();
+                this.authMessage = result.ok ? '' : result.message || 'Authentication failed.';
+                if (result.ok && action === 'login') { socket.disconnect(); socket.connect(); }
+                if (result.ok && action === 'register') this.authMessage = 'Account created. You can now log in.';
+            } catch { this.authMessage = 'Unable to reach authentication service. Please retry.'; }
+            finally { this.password = ''; this.pending = false; }
         },
-        login() {
-            this.send('auth:login', { username: this.username, password: this.password }, result => {
-                this.password = '';
-                this.authMessage = result?.ok ? '' : result?.message || 'Login failed.';
-                if (result?.ok) {
-                    this.authenticated = true;
-                }
-            });
-        },
+        register() { return this.requestAuthentication('register'); },
+        login() { return this.requestAuthentication('login'); },
         submitPrompt() {
             this.send('prompt:submit', { text: this.promptText, tags: this.promptTags.split(',').map(tag => tag.trim()).filter(Boolean) }, result => { this.notify(result, 'Prompt submitted.'); if (result?.ok) { this.promptText = ''; this.promptTags = ''; this.closePrompt(); } });
         },
@@ -132,9 +137,16 @@ function connect() {
     socket = io();
 
     //Connect
-    socket.on('connect', function() {
-        //Set connected state to true
+    socket.on('connect', async function() {
         app.connected = true;
+        try {
+            const response = await fetch('/auth/session');
+            if (!response.ok || app.hasQuit) return;
+            socket.emit('auth:login', {}, result => {
+                app.authenticated = Boolean(result.ok);
+                if (!result.ok) app.authMessage = result.message;
+            });
+        } catch { app.authMessage = 'Session recovery failed. Please retry.'; }
     });
 
     //Handle connection error
@@ -145,7 +157,7 @@ function connect() {
     //Handle disconnection
     socket.on('disconnect', function() {
         if (app.hasQuit) { app.connected = false; return; }
-        app.gameMessage = 'Disconnected. Log back in within 30 seconds to resume.';
+        app.gameMessage = 'Disconnected. Reconnecting automatically; your place is reserved for five minutes.';
         app.connected = false;
         app.authenticated = false;
         app.players = [];
@@ -159,3 +171,12 @@ function connect() {
 
 
 }
+
+setInterval(async () => {
+    if (!app.authenticated || app.hasQuit) return;
+    try {
+        const response = await fetch('/auth/refresh', { method: 'POST', headers: { 'X-Quiplash-Request': '1' } });
+        if (response.ok) { socket.disconnect(); socket.connect(); }
+        else { app.authenticated = false; app.authMessage = 'Session expired. Log in again.'; }
+    } catch { app.gameMessage = 'Session refresh failed. Retrying shortly.'; }
+}, 10 * 60 * 1000);

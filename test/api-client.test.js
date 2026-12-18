@@ -2,6 +2,28 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const apiRequest = require('../server/shared/api-client');
 
+test('sends the Azure Function key only in the header and rejects redirects', async context => {
+  configureEnvironment(context, { BACKEND: 'https://example.azurewebsites.net/', AZURE_FUNCTION_API_KEY: 'test-key' });
+  context.mock.method(global, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://example.azurewebsites.net/player/login');
+    assert.equal(options.headers['x-functions-key'], 'test-key');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers['Content-Type'], 'application/json');
+    return { json: async () => ({ result: true }) };
+  });
+  await apiRequest('player/login', 'POST', { username: 'Alice' });
+});
+
+test('refuses a remote backend without a Function key', async context => {
+  configureEnvironment(context, { BACKEND: 'https://example.azurewebsites.net' });
+  await assert.rejects(apiRequest('player/login'), /AZURE_FUNCTION_API_KEY is not configured/);
+});
+
+test('refuses to send a Function key over remote HTTP', async context => {
+  configureEnvironment(context, { BACKEND: 'http://example.azurewebsites.net', AZURE_FUNCTION_API_KEY: 'test-key' });
+  await assert.rejects(apiRequest('player/login'), /must use HTTPS/);
+});
+
 function configureEnvironment(context, values) {
   for (const name of ['BACKEND', 'AZURE_FUNCTIONS_ENDPOINT', 'AZURE_FUNCTION_API_KEY']) {
     const original = process.env[name];

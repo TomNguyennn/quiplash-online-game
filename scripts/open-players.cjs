@@ -13,12 +13,13 @@ function createPlayers() {
 }
 
 async function registerPlayer(page, credentials) {
-  const result = await page.evaluate(credentials => new Promise((resolve, reject) => {
-    socket.timeout(30000).emit('auth:register', credentials, (error, result) => {
-      if (error) reject(new Error('Registration timed out.'));
-      else resolve(result);
+  const result = await page.evaluate(async credentials => {
+    const response = await fetch('/auth/register', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Quiplash-Request': '1' },
+      body: JSON.stringify(credentials),
     });
-  }), credentials);
+    return response.json();
+  }, credentials);
   if (!result?.ok && result?.message !== 'Username already exists.') {
     throw new Error(result?.message || 'Registration failed.');
   }

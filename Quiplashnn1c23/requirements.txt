@@ -6,3 +6,4 @@ azure-functions
 azure-cosmos
 pydantic>=2,<3
 requests
+python-dotenv>=1,<2

@@ -46,13 +46,15 @@ class LoginPlayerTests(unittest.TestCase):
 
     def test_logs_in_with_case_insensitive_username(self):
         self.container.query_items.return_value = iter(({
-            "id": "player-id", "password_hash": hash_password("pythonrulz")
+            "id": "player-id", "username": "Luisx", "password_hash": hash_password("pythonrulz")
         },))
 
         response = function_app.login_player(self.request())
 
         self.assertEqual(200, response.status_code)
-        self.assertEqual({"result": True, "msg": "OK"}, self.body(response))
+        self.assertEqual({"result": True, "msg": "OK", "player": {
+            "id": "player-id", "username": "Luisx",
+        }}, self.body(response))
         parameters = self.container.query_items.call_args.kwargs["parameters"]
         self.assertEqual("luisx", parameters[0]["value"])
         self.assertEqual(1, len(parameters))

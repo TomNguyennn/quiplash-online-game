@@ -1,11 +1,7 @@
 # Use NodeJS on flexible app engine
-runtime: nodejs
+runtime: custom
 env: flex
 service: default
-
-runtime_config:
-  operating_system: "ubuntu24"
-  runtime_version: "26"
 
 network:
   session_affinity: true
@@ -19,14 +15,14 @@ skip_files:
   - ^Quiplashnn1c23/.*
   - ^test/.*
 
-# Only use one instance
+# Keep one instance until every game state transition is persisted.
 manual_scaling:
   instances: 1
 
 # Use low resources during development and testing
 resources:
   cpu: 1
-  memory_gb: 0.5
+  memory_gb: 1
   disk_size_gb: 10
 
 env_variables:

@@ -9,7 +9,9 @@ const { advance, visibleScores, finishGame } = require('./src/game/game-lifecycl
 const { prepareRound } = require('./src/game/prepare-round');
 const { buildDisplayState } = require('./src/game/display-state');
 
-function attachGame(io) {
+const RECONNECT_WINDOW_MS = 5 * 60 * 1000;
+
+function attachGame(io, { sessions } = {}) {
   let state = createGameState();
   const display = io.of ? io.of('/display') : null;
   display?.on('connection', socket => socket.emit('display:state', buildDisplayState(state)));
@@ -54,6 +56,11 @@ function attachGame(io) {
   }
 
   io.on('connection', socket => {
+    socket.use?.((packet, next) => {
+      if (packet[0].startsWith('auth:') || connections.get(socket.data.username?.toLowerCase()) === socket.id) return next();
+      const acknowledge = packet[packet.length - 1];
+      if (typeof acknowledge === 'function') acknowledge(failure('No active game session.', 401));
+    });
     socket.on('game:quit', ack => {
       const username = socket.data.username;
       if (!username || connections.get(username.toLowerCase()) !== socket.id) {
@@ -81,14 +88,17 @@ function attachGame(io) {
       resetEmptyGame();
       publish();
     });
-    socket.on('auth:register', async (credentials, ack) => respond(ack, () => auth.register(credentials)));
+    socket.on('auth:register', async (credentials, ack) => respond(ack, () => sessions
+      ? failure('Use HTTP registration.', 400) : auth.register(credentials)));
     socket.on('auth:login', async (credentials, ack) => {
       if (typeof ack !== 'function') return;
       try {
-        const result = await auth.login(credentials);
+        const result = sessions
+          ? { ok: true, player: socket.data.session }
+          : await auth.login(credentials);
         if (socket.data.quit) return;
         if (!result.ok) return ack(result);
-        const username = credentials.username.trim();
+        const username = sessions ? result.player.username : credentials.username.trim();
         clearTimeout(disconnectTimers.get(username.toLowerCase()));
         disconnectTimers.delete(username.toLowerCase());
         const prior = connections.get(username.toLowerCase());
@@ -205,7 +215,7 @@ function attachGame(io) {
       connections.delete(username.toLowerCase());
       const member = [...state.players, ...state.audience].find(item => item.username === username);
       member.connected = false;
-      member.reconnectDeadline = Date.now() + 30000;
+      member.reconnectDeadline = Date.now() + RECONNECT_WINDOW_MS;
       publish();
       disconnectTimers.set(username.toLowerCase(), setTimeout(() => {
         if (member.connected) return;
@@ -216,7 +226,7 @@ function attachGame(io) {
         disconnectTimers.delete(username.toLowerCase());
         resetEmptyGame();
         publish();
-      }, 30000));
+      }, RECONNECT_WINDOW_MS));
     });
     socket.emit('game:state', { promptShortage: state.promptShortage, promptNotice: state.promptNotice, phase: state.phase, round: state.round, admin: state.admin, players: state.players.map(p => p.username), audience: state.audience.map(p => p.username), scores: visibleScores(state) });
   });

@@ -4,8 +4,11 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Quiplashnn1c23"))
-from utils.passwords import hash_password, verify_password
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(PROJECT_ROOT))
+from Quiplashnn1c23.utils.passwords import hash_password, verify_password
 
 
 def migrate(container):
@@ -40,7 +43,11 @@ def main():
     args = parser.parse_args()
     if args.command == "apply" and not args.backup_verified:
         parser.error("apply requires --backup-verified")
-    with CosmosClient.from_connection_string(os.environ["AzureCosmosDBConnectionString"]) as client:
+    load_dotenv(PROJECT_ROOT / ".env")
+    connection_string = os.environ.get("AZURE_COSMOS_DB_CONNECTION_STRING")
+    if not connection_string:
+        parser.error("Set AZURE_COSMOS_DB_CONNECTION_STRING in the environment or project root .env")
+    with CosmosClient.from_connection_string(connection_string) as client:
         container = client.get_database_client(args.database).get_container_client(args.container)
         if args.command == "plan":
             count = next(iter(container.query_items(

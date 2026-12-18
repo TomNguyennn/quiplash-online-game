@@ -5,6 +5,7 @@ import secrets
 
 ITERATIONS = 600_000
 ALGORITHM = "pbkdf2_sha256"
+MAX_PASSWORD_LENGTH = 128
 
 
 def hash_password(password: str) -> str:
@@ -26,3 +27,14 @@ def verify_password(password: str, encoded: str) -> bool:
         return hmac.compare_digest(actual, expected)
     except (ValueError, TypeError, AttributeError):
         return False
+
+
+DUMMY_PASSWORD_HASH = hash_password(secrets.token_hex(32))
+
+
+def verify_login(password: str, account) -> bool:
+    if len(password) > MAX_PASSWORD_LENGTH:
+        return False
+    encoded = account.get("password_hash") if account else DUMMY_PASSWORD_HASH
+    valid = verify_password(password, encoded)
+    return account is not None and valid

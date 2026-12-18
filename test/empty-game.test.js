@@ -56,7 +56,7 @@ test('an empty game resets after the last grace period while the display stays c
   context.mock.timers.tick(10000);
   game.sockets[1].emit('disconnect');
   game.sockets[2].emit('disconnect');
-  context.mock.timers.tick(29999);
+  context.mock.timers.tick(299999);
   assert.equal(game.state().phase, 'answers');
   context.mock.timers.tick(1);
   assert.equal(game.state().phase, 'lobby');
@@ -74,7 +74,7 @@ test('an empty game resets after the last grace period while the display stays c
 test('reconnecting before the deadline preserves the running game', async context => {
   const game = await runningGame(context);
   game.sockets.forEach(socket => socket.emit('disconnect'));
-  context.mock.timers.tick(29999);
+  context.mock.timers.tick(299999);
   await game.join('Alice');
   context.mock.timers.tick(1);
   assert.equal(game.state().phase, 'answers');
@@ -85,10 +85,10 @@ test('a connected audience member prevents reset and gets their own grace period
   const game = await runningGame(context);
   const audience = await game.join('Spectator');
   game.sockets.forEach(socket => socket.emit('disconnect'));
-  context.mock.timers.tick(30000);
+  context.mock.timers.tick(300000);
   assert.equal(game.state().phase, 'answers');
   audience.emit('disconnect');
-  context.mock.timers.tick(29999);
+  context.mock.timers.tick(299999);
   assert.equal(game.state().phase, 'answers');
   context.mock.timers.tick(1);
   assert.equal(game.state().phase, 'lobby');
@@ -100,7 +100,7 @@ test('a delayed prompt response cannot repopulate a reset lobby', async context 
   context.mock.method(prompts, 'submitPrompt', () => new Promise(resolve => { completeSubmission = resolve; }));
   const pending = request(game.sockets[0], 'prompt:submit', { text: 'A delayed question', tags: ['Python'] });
   game.sockets.forEach(socket => socket.emit('disconnect'));
-  context.mock.timers.tick(30000);
+  context.mock.timers.tick(300000);
   completeSubmission({ ok: true });
   assert.equal((await pending).statusCode, 409);
   assert.equal(game.state().phase, 'lobby');
@@ -131,7 +131,7 @@ test('the last quit resets immediately and a new lobby quit removes its score', 
   assert.deepEqual(game.state().players, ['Second']);
   assert.deepEqual(game.state().scores, { Second: 0 });
   assert.equal(game.state().admin, 'Second');
-  context.mock.timers.tick(30000);
+  context.mock.timers.tick(300000);
   assert.deepEqual(game.state().players, ['Second']);
 });
 
@@ -141,7 +141,7 @@ test('quitting does not bypass another player reconnect reservation', async cont
   await request(game.sockets[1], 'game:quit');
   await request(game.sockets[2], 'game:quit');
   assert.equal(game.state().phase, 'answers');
-  context.mock.timers.tick(30000);
+  context.mock.timers.tick(300000);
   assert.equal(game.state().phase, 'lobby');
 });
 

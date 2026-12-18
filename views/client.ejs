@@ -18,7 +18,7 @@
                 <form @submit.prevent="login">
                     <label>Username<input v-model.trim="username" @input="authMessage = ''" minlength="5" maxlength="12" required
                             autocomplete="username"></label>
-                    <label>Password<input v-model="password" @input="authMessage = ''" type="password" minlength="8" maxlength="12" required
+                    <label>Password<input v-model="password" @input="authMessage = ''" type="password" minlength="8" maxlength="128" required
                             autocomplete="current-password"></label>
                     <div class="button-row"><button class="button primary" type="submit">Log in</button><button
                             class="button secondary" type="button" @click="register">Create account</button></div>
@@ -97,7 +97,7 @@
                             class="button primary" @click="advance">{{game.phase === 'game-over' ? 'Go back to lobby' :
                             advanceLabel}}</button></div>
                     <p v-if="game.phase !== 'game-over'" v-for="item in game.cancelled" :key="item.text">Cancelled: {{item.text}} — {{item.reason}}</p>
-                    <p v-for="person in game.participants" :key="person.username" v-if="game.phase !== 'game-over' && !person.connected">{{person.username}}: {{person.inactive ? 'Inactive' : 'Reconnecting (30 seconds)'}} </p>
+                    <p v-for="person in game.participants" :key="person.username" v-if="game.phase !== 'game-over' && !person.connected">{{person.username}}: {{person.inactive ? 'Inactive' : 'Reconnecting (5 minutes)'}} </p>
                     <button v-if="game.admin === username && game.phase === 'scores'" @click="endGame">End game if fewer than three players remain</button>
                     <p v-if="game.phase !== 'game-over' && game.promptNotice">{{game.promptNotice}}</p>
                     <section v-if="game.promptShortage" role="status">

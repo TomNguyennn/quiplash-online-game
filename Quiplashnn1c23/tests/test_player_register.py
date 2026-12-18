@@ -62,6 +62,7 @@ class RegisterPlayerTests(unittest.TestCase):
         for username, password in (
             ("abcde", "12345678"),
             ("abcdefghijkl", "123456789012"),
+            ("longpass", "x" * 128),
         ):
             with self.subTest(username=username, password=password):
                 response = function_app.register_player(self.request({
@@ -104,7 +105,7 @@ class RegisterPlayerTests(unittest.TestCase):
                 }, self.body(response))
 
     def test_rejects_invalid_password_lengths(self):
-        for password in ("short", "thirteenchars!"):
+        for password in ("short", "x" * 129):
             with self.subTest(password=password):
                 response = function_app.register_player(self.request({
                     "username": "Luisx",
@@ -113,7 +114,7 @@ class RegisterPlayerTests(unittest.TestCase):
                 self.assertEqual(200, response.status_code)
                 self.assertEqual({
                     "result": False,
-                    "msg": "Password less than 8 characters or more than 12 characters.",
+                    "msg": "Password less than 8 characters or more than 128 characters.",
                 }, self.body(response))
 
     def test_rejects_invalid_request(self):

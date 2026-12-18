@@ -1,6 +1,6 @@
 # Quiplash by Tom
 
-Run `npm install` and `npm start`, then open `http://localhost:8080`. Set `BACKEND=http://localhost:8181` in `.env` for a separately running local Part 1 API backend. Configure `AI_URL` and `AI_KEY` in `.env` for Azure OpenAI prompt generation. The model is fixed in code to `gpt-5.4-nano` and the API version to `2024-12-01-preview`; environment variables cannot override them. Set `PORT` to change the game server port.
+Run `npm install` and `npm start`, then open `http://localhost:8080`. Set `BACKEND` to your Azure Function App HTTPS URL and `AZURE_FUNCTION_API_KEY` to its Function key in `.env`. Configure `AI_URL` and `AI_KEY` in `.env` for Azure OpenAI prompt generation. The model is fixed in code to `gpt-5.4-nano` and the API version to `2024-12-01-preview`; environment variables cannot override them. Set `PORT` to change the game server port.
 
 All participants log in through Socket.IO. The server assigns up to eight players and then audience. Players must each submit a prompt before the admin can start. The admin advances answers, voting, results, and scores through three rounds. The server broadcasts `game:state` and sends private assignments in `game:private`. Disconnects retain membership for 30 seconds to allow the same account to reconnect. Game state is in memory, so run one server instance.
 
@@ -31,12 +31,13 @@ Prompt selection is performed at the start of every round. The target is half pa
 ### Local configuration
 
 ```env
-BACKEND=http://localhost:8181
+BACKEND=https://YOUR-FUNCTION-APP.azurewebsites.net
+AZURE_FUNCTION_API_KEY=your-function-key
 AI_URL=https://YOUR-RESOURCE.openai.azure.com/
 AI_KEY=your-ai-key
 ```
 
-Start the tester separately on port 8181, then run `npm start` (or `npm.cmd start` in PowerShell). Restart the app after editing `.env`. The API client uses only `BACKEND` and sends no backend API key.
+Run `npm start` (or `npm.cmd start` in PowerShell). Restart after editing `.env`. Remote backend requests require HTTPS and send `AZURE_FUNCTION_API_KEY` in the `x-functions-key` header, never in the URL. This Function App uses an empty route prefix; do not append `/api`. For local tester use, set `BACKEND=http://localhost:8181`; loopback requests receive no Function key. Supply `BACKEND` and the Function key separately in the deployed runtime; `.env` is not deployed and keys must not be committed.
 # Shared display
 
 Open `/display` on a projector or shared screen. It needs no login and does not occupy a player slot. Players use `/` on their own devices.
@@ -47,3 +48,11 @@ Optionally set `JOIN_URL=https://your-app.appspot.com/` in the environment to co
 When all players and audience members disconnect, the game resets to an empty lobby after every 30-second reconnect window expires. Display connections do not prevent reset. A pending game transition finishes before reset; an abandoned game does not trigger final-score saving.
 
 Use Quit game to leave immediately without a reconnect reservation. Earned scores remain during an active game; lobby membership and scores are removed. Join again reconnects to the login screen. Accidental disconnects retain the 30-second grace period.
+
+## Persistent authentication configuration
+
+The Node server now requires `DATABASE_NAME`, `AZURE_COSMOS_DB_CONNECTION_STRING`, `SESSION_JWT_SECRET` (at least 32 bytes), and `APP_ORIGIN` (the exact browser origin, such as `http://localhost:8080`). Use HTTPS outside loopback development. Keep the same signing secret across instances and supply it securely in deployment.
+
+Provision the sessions container using `node scripts/create-session-container.cjs quiplash` before using HTTP login. The container uses `/id` partitioning and TTL. Azure currently rejects this creation because of the account throughput cap; see `SPRINT_PLAN.md`. Login requires the updated Python Function response with a stable player identity. The new login flow fails closed until these prerequisites are met.
+
+The browser uses `/auth/login`, `/auth/register`, `/auth/session`, `/auth/refresh`, and `/auth/logout`. JWTs remain in HttpOnly cookies. Game reservations last five minutes; game state is still in memory, so continue running only one game instance until the shared-room implementation is complete.

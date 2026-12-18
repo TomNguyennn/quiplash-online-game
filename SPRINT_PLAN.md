@@ -1,10 +1,10 @@
 # Multiplayer security and scaling sprint
 
-Last reviewed: 17 December 2026.
+Last reviewed: 18 December 2026.
 
 ## Current status
 
-The sprint is partially implemented. Password hashing is wired into the Python API, and an initial password migration script exists. Shared rooms, JWT sessions, reliable retries, multi-instance deployment, and the new UI are not implemented. No deployment or database migration has been performed.
+The sprint is partially implemented. Password hashing is wired into the Python API, and an initial password migration script exists. JWT session services and HTTP routes are wired into the application and browser. Live login is blocked until the sessions container is provisioned and the updated Python identity response is deployed. Shared rooms, reliable retries, multi-instance deployment, and the new UI remain unfinished. The user reports the password migration completed. No deployment has been performed by the agent.
 
 ### Finished implementation
 
@@ -21,20 +21,20 @@ These items describe code changes, not production readiness. The API changes and
 - The first eight lobby participants become players; additional participants become audience.
 - Participants joining after a game starts become audience.
 - Current gameplay uses one in-memory game on one GAE instance.
-- Current reconnect behavior still requires login within 30 seconds.
+- Reconnect reservations now last five minutes; browser recovery uses the session cookie.
 
 ### Validation completed
 
 | Check | Result |
 | --- | --- |
-| `npm.cmd test` | 54 tests passed |
+| `npm.cmd test` | 65 tests passed |
 | Python `test_passwords.py` | 4 tests passed |
-| Full Python test discovery | Blocked: seven test modules could not import missing Azure dependencies |
+| Full Python test discovery | 43 tests passed using `.venv/Scripts/python.exe` |
 | `git diff --check` | Passed after the password changes |
-| Live Cosmos migration | Not run |
+| Live Cosmos migration | Completed by user; not independently verified |
 | Multi-instance/browser acceptance tests | Not run |
 
-The default Windows `python` launcher failed. The focused tests ran with `C:/Users/tomqu/AppData/Local/Python/pythoncore-3.15-64/python.exe`. A subsequent dependency download failed under network restrictions; the elevated retry was interrupted. The proposed Node dependencies are not installed or recorded in `package.json`.
+Validation now uses the existing `.venv/Scripts/python.exe`. Node dependencies were installed successfully after an elevated network retry; npm reported zero vulnerabilities.
 
 ## Agreed plan and defaults
 
@@ -51,9 +51,9 @@ The default Windows `python` launcher failed. The focused tests ran with `C:/Use
 
 ### 1. Authentication and backend security
 
-- [ ] Separate registration input from stored account models.
+- [x] Separate registration input from stored account models.
 - [ ] Enforce normalized username uniqueness atomically. Migrate to a container partitioned by normalized username while retaining stable player IDs and scores; detect duplicate usernames before cutover.
-- [ ] Allow new passwords of 8–128 characters without truncation. The current validator and browser input still enforce the old maximum.
+- [x] Allow passwords of 8 to 128 characters without truncation in registration and the browser.
 - [ ] Keep login errors generic and address account-enumeration timing differences.
 - [ ] Require a server credential for the Python API; authorize prompt ownership from verified identity and restrict score updates to the game service.
 - [ ] Move browser registration, login, recovery, refresh, and logout to same-origin HTTP endpoints.
@@ -137,4 +137,77 @@ The default Windows `python` launcher failed. The focused tests ran with `C:/Use
 
 ## Deployment constraint
 
-The current login implementation rejects legacy plaintext-only accounts. Run and verify the credential migration during a coordinated maintenance window before deploying the changed login code. The migration has not yet been integration-tested. Do not describe the current branch as production-ready or the sprint as complete.
+The user reports the password migration completed. Existing login requires hashed credentials; never roll back to plaintext storage. Live migration correctness has not been independently verified by the agent. The sprint remains incomplete and is not production-ready.
+
+## Latest implementation update
+
+- Unknown-account login now performs a dummy password derivation; oversized login passwords are rejected before hashing.
+- Installed JWT, Cosmos, cookie, Redis, and Socket.IO Redis adapter dependencies. Session/room integration remains unfinished.
+- Local `.env` now selects the existing Azure Function App. Remote API requests attach `AZURE_FUNCTION_API_KEY` in `x-functions-key`, require HTTPS, and reject redirects. Loopback test requests omit the key.
+- Azure client/auth focused tests: 13 passed. No key values were written into tracked files.
+- Live Azure connectivity check: empty login returned the expected HTTP 400 application response using the Function-key header; no account mutation was performed.
+
+## Persistent session implementation (not yet activated)
+
+- Added `session-service.js`: HS256 JWTs with fixed issuer/audience, 15-minute access expiry, 24-hour absolute lifetime, stable player identity, server-side revocation, and storage error propagation.
+- Added `session-store.js`: Cosmos adapter for creation, lookup, and revocation using a `sessions` container partitioned by `/id`.
+- Added `session-routes.js`: HTTP registration/login, session lookup, refresh, and logout; HttpOnly/SameSite cookies, HTTPS Secure cookies, no-store responses, exact Origin checks, and a required custom header on mutations.
+- Added `session-config.js`: explicit configuration validation and Cosmos client construction.
+- Added `scripts/create-session-container.cjs DATABASE_NAME` to provision and validate the sessions container with TTL. This script has not been run against Azure.
+- Python login now returns stable `player.id` and canonical `player.username`; the Node auth adapter preserves that identity. The updated Function code has not been deployed by the agent.
+- Eight new session tests pass. Full validation: 65 Node tests and 43 Python tests passed.
+
+### Next integration steps
+
+1. Confirm the Cosmos database name used for the completed password migration (requested from the user).
+2. Configure `COSMOS_DATABASE`, `APP_ORIGIN` (for local development, `http://localhost:8080`), and a cryptographically random `SESSION_JWT_SECRET` of at least 32 bytes. Keep secrets out of tracked files. The existing `AZURE_COSMOS_DB_CONNECTION_STRING` is reused.
+3. Provision the sessions container and deploy the updated Python login response.
+4. Mount HTTP routes and replace browser/Socket.IO password login with cookie-authenticated session attachment; validate active sessions on every mutation and WebSocket Origin on connection.
+5. Add automatic refresh while the token remains valid. Expired tokens require login; five-minute game recovery is a separate membership deadline and is not implemented yet.
+
+Superseded by the 18 December integration update below. The app now requires persistent sessions; the live storage setup remains blocked.
+
+## 18 December: application integration and Azure blocker
+
+Implemented:
+
+- Configuration now uses the user-provided `DATABASE_NAME=quiplash`; existing `PLAYER_CONTAINER_NAME=player` and `PROMPT_CONTAINER_NAME=prompt` values are preserved.
+- Generated a local JWT signing secret without printing it and configured `APP_ORIGIN=http://localhost:8080` in ignored `.env`.
+- Mounted `/auth` routes. Browser registration/login use HTTP; Socket.IO commands authenticate the cookie against persisted sessions. Origin checks protect socket handshakes; replaced sockets cannot mutate the game.
+- Browser reconnect restores authentication from the cookie. Refresh occurs every ten minutes; Quit calls HTTP logout after leaving.
+- Extended game membership reservations to five minutes and updated expiry-boundary tests and UI wording.
+- Updated the player-opening script to use HTTP registration.
+- Full Node suite: 65 passed. Live multi-instance recovery remains unimplemented because game state is still process-local.
+
+Azure rejected creating the `sessions` container with HTTP 400: the account cap is 1,000 RU/s and the new container would raise total provisioned throughput to 1,200 RU/s. No throughput cap was changed. A user decision has been requested between a capacity increase and redesigning storage to share current provisioned capacity.
+
+The application currently requires that container: until storage is resolved, authentication returns an unavailable-service response rather than falling back to insecure or process-local sessions. The updated Python login response containing `player.id` and `player.username` must also be deployed before live HTTP login can succeed. No Function deployment has been performed by the agent.
+
+Pending: shared room state, durable idempotency and jobs, rate limits, nginx multi-instance setup, full migration framework, and live end-to-end validation. These are not complete merely because session routes are mounted.
+
+## 18 December: nginx container and Redis adapter
+
+- Added a GAE custom-runtime Dockerfile with nginx and Supervisor. Nginx listens on 8080, proxies WebSocket traffic, limits HTTP requests, and caps request bodies.
+- Added optional Socket.IO Redis adapter configuration using `REDIS_URL`; production must provide a private Redis URL for cross-instance fan-out.
+- Set Socket.IO to WebSocket transport. Kept GAE at one instance and Supervisor at one Node worker because game state is still in process memory. Increasing either would split game state and corrupt gameplay.
+- Added `.dockerignore` so local secrets, migration backups, tests, and dependencies are not copied into the image.
+- Cosmos verification confirms 1,000 RU/s at database level and player, prompt, sessions, and rooms containers. Rooms uses `/code` and has no dedicated throughput.
+- Full distributed room/game state, room UI/display, durable idempotency, background jobs, session-scoped rate limits, and multi-instance failover remain unfinished. Redis is currently optional and adapter startup is asynchronous; it is not a production readiness signal.
+- Tests were not run for these deployment and room changes.
+
+## Shared-throughput migration preparation
+
+Selected target: `quiplash` with 1,000 RU/s shared database throughput; containers have no dedicated throughput. Implemented `migrations/shared_throughput.py` with export, checksum verification, and restore into a new database. Added `migrations/SHARED_THROUGHPUT.md` with the maintenance-window procedure and recovery limits. Backup files are ignored by Git. Session-container setup now requires an existing database throughput offer.
+
+Four migration tests pass. No live database was exported, deleted, or recreated. Azure CLI is not logged in, so free-tier eligibility remains unverified. The current cap prevents parallel migration; pause all writers, create and independently preserve a verified backup, then obtain explicit approval before deleting the original database for replacement. The migration is prepared, not complete.
+
+
+## 18 December: shared throughput verified and room endpoints
+
+- Azure read-only inspection confirms database `quiplash` has a 1,000 RU/s shared database offer. `player`, `prompt`, and `sessions` exist; the existing sessions container uses `/id` with TTL enabled.
+- Created the `rooms` container with `/code` partitioning and no dedicated throughput. Session container provisioning script now ensures both sessions and rooms containers.
+- Added Cosmos-backed room creation with six-character collision-safe codes, point reads by code, and ETag-conditional membership updates. Lobby allocation reserves up to eight players; later arrivals or mid-game joins become audience.
+- Added authenticated, origin-checked `POST /rooms` and `POST /rooms/:code/join` endpoints.
+- Shared game state is not yet wired into Socket.IO, room-specific displays are not implemented, and this does not yet provide multi-instance gameplay. Five-minute recovery remains process-local. Idempotency receipt helper exists but is not wired to mutations. Nginx/rate limiting/workers remain outstanding.
+- Azure Cosmos connectivity check and container listing succeeded. Container provisioning confirmed sessions and rooms are ready.
+- Tests were not run during this continuation. Earlier result was 65 Node and 47 Python tests before room endpoint changes.

@@ -7,7 +7,8 @@ async function request(route, credentials) {
     if (typeof data.result !== 'boolean' || typeof data.msg !== 'string') {
         return { ok: false, statusCode: response.status, message: 'Invalid authentication response' };
     }
-    return { ok: response.ok && data.result, statusCode: response.status, message: data.msg };
+    return { ok: response.ok && data.result, statusCode: response.status, message: data.msg,
+        ...(data.player ? { player: data.player } : {}) };
 }
 
 module.exports = {
