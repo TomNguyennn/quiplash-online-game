@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const WebSocket = require('ws');
 const server = require('../app');
 test('serves the branded game and separate shared display', async () => {
   await new Promise(resolve => server.listen(0, resolve));
@@ -12,6 +13,7 @@ test('serves the branded game and separate shared display', async () => {
     assert.ok(html.includes('<title>Quiplash by Tom</title>'));
     assert.doesNotMatch(html, /chat-box|display-link/);
     const gameScript = await (await fetch(base + '/static/game.js')).text();
+    assert.match(gameScript, /io\(\{ transports: \['websocket'\] \}\)/);
     assert.match(gameScript, /pendingOperations/);
     assert.match(gameScript, /game:operation:status/);
     assert.match(gameScript, /pending-round-operation/);
@@ -23,6 +25,35 @@ test('serves the branded game and separate shared display', async () => {
     const display = await fetch(base + '/display');
     assert.equal(display.status, 200);
     assert.match(await display.text(), /\/static\/display.js/);
+    const displayScript = await (await fetch(base + '/static/display.js')).text();
+    assert.match(displayScript, /io\('\/display', \{ transports: \['websocket'\] \}\)/);
     assert.equal((await fetch(base + '/static/assets/Screenshot%202026-12-04%20045433.png')).status, 200);
   } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('game and display namespaces connect over WebSocket', async () => {
+  await new Promise(resolve => server.listen(0, resolve));
+  const sockets = [];
+  try {
+    for (const namespace of ['/', '/display']) {
+      const socket = new WebSocket(`ws://localhost:${server.address().port}/socket.io/?EIO=4&transport=websocket`, {
+        headers: { Origin: process.env.APP_ORIGIN },
+      });
+      sockets.push(socket);
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error(`${namespace} connection timed out`)), 2000);
+        socket.on('error', reject);
+        socket.on('message', message => {
+          if (message.toString().startsWith('0')) socket.send(`40${namespace === '/' ? '' : namespace + ','}`);
+          if (message.toString().startsWith(`40${namespace === '/' ? '' : namespace + ','}`)) {
+            clearTimeout(timeout);
+            resolve();
+          }
+        });
+      });
+    }
+  } finally {
+    sockets.forEach(socket => socket.close());
+    await new Promise(resolve => server.close(resolve));
+  }
 });

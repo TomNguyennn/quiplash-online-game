@@ -21,7 +21,7 @@ function attachGame(io, options = {}) {
   if (options.rooms && !roomCode) {
     return attachRoomGames(io, options);
   }
-  let state = restoreGameState(initialState?.state ?? initialState);
+  let state = restoreGameState(initialState && 'state' in initialState ? initialState.state : initialState);
   state.operationReceipts ||= {};
   let roomEtag = initialState?.etag;
   const scorePersistenceWorkerId = randomUUID();

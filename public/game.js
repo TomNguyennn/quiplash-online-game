@@ -273,7 +273,7 @@ var app = new Vue({
 
 function connect() {
     //Prepare web socket
-    socket = io();
+    socket = io({ transports: ['websocket'] });
 
     //Connect
     socket.on('connect', async function() {

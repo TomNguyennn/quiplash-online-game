@@ -85,6 +85,33 @@ function createRoomCollection(partitionKeyPath = '/code') {
   };
 }
 
+test('a newly created room accepts its first socket join and publishes the lobby', async () => {
+  const container = createRoomCollection();
+  const rooms = createRoomService(container);
+  const room = await rooms.create({ playerId: 'player-1', username: 'Alice' });
+  const io = new EventEmitter();
+  const socket = new EventEmitter();
+  socket.id = 'socket-1';
+  socket.data = { session: { playerId: 'player-1', username: 'Alice' } };
+  socket.join = async () => {};
+  io.sockets = { sockets: new Map([[socket.id, socket]]) };
+  io.to = () => ({ emit() {}, disconnectSockets() {} });
+  io.of = () => ({ on() {}, to: () => ({ emit() {} }) });
+
+  attachGame(io, { sessions: {}, rooms });
+  io.emit('connection', socket);
+  const lobby = [];
+  socket.on('game:state', state => lobby.push(state));
+  const result = await new Promise(resolve => socket.emit('game:room:join',
+    { code: room.code, idempotencyKey: 'first-room-join-001' }, resolve));
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.roomCode, room.code);
+  assert.deepEqual(lobby.at(-1).players, []);
+  assert.equal(lobby.at(-1).phase, 'lobby');
+  assert.deepEqual((await rooms.loadGameState(room.code)).state.players.map(player => player.username), ['Alice']);
+});
+
 test('room snapshots carry the ETag used for the next conditional save', async () => {
   const container = createContainer();
   const rooms = createRoomService(container);

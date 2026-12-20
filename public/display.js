@@ -26,7 +26,7 @@ const displayApp = new Vue({
     },
   },
 });
-const displaySocket = io('/display');
+const displaySocket = io('/display', { transports: ['websocket'] });
 displaySocket.on('disconnect', () => { displayApp.connected = false; });
 displaySocket.on('connect_error', () => { displayApp.connected = false; });
 displaySocket.on('display:state', state => { displayApp.game = state; displayApp.connected = true; });
