@@ -2,6 +2,7 @@
 
 const { createHash, randomBytes } = require('node:crypto');
 const telemetry = require('./telemetry');
+const { createGameState } = require('../game/game-state');
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_ATTEMPTS = 16;
@@ -73,7 +74,20 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
     async loadGameState(code) {
       const room = await this.findByCode(code);
       if (!room) return undefined;
-      return { state: room.gameState, etag: room._etag };
+      if (!room.state?.players?.length && !room.state?.audience?.length) {
+        return { state: room.gameState, etag: room._etag };
+      }
+      const gameState = room.gameState || createGameState();
+      gameState.scores ||= {};
+      for (const role of ['players', 'audience']) {
+        gameState[role] ||= [];
+        for (const member of room.state?.[role] || []) {
+          if ([...gameState.players, ...gameState.audience].some(value => value.id === member.id)) continue;
+          gameState[role].push({ ...member, submitted: Boolean(member.submitted) });
+          if (role === 'players') gameState.scores[member.username] ||= 0;
+        }
+      }
+      return { state: gameState, etag: room._etag };
     },
     async saveGameState(code, gameState, expectedEtag) {
       const room = await this.findByCode(code);
@@ -158,6 +172,24 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
       }
       return snapshot;
     },
+    async renewMemberLease(code, playerId, socketId, now = Date.now()) {
+      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+        const room = await this.findByCode(code);
+        if (!room || room.closedAt) return false;
+        const member = [...(room.gameState?.players || []), ...(room.gameState?.audience || [])]
+          .find(value => value.id === playerId && value.connectionLeaseId === socketId && value.connected);
+        if (!member) return false;
+        member.leaseExpiresAt = now + RECONNECT_WINDOW_MS;
+        synchronizeMembership(room, room.gameState);
+        try {
+          await container.item(room.id, partitionKey(room)).replace(room, { ifMatch: room._etag });
+          return true;
+        } catch (error) {
+          if (error.code !== 412) throw error;
+        }
+      }
+      throw Object.assign(new Error('Could not renew room connection lease.'), { statusCode: 409 });
+    },
     async join(code, identity, operation) {
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
         const room = await this.findByCode(code);
@@ -167,6 +199,12 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
         const members = [...room.state.players, ...room.state.audience];
         const memberId = identity.playerId || identity.id;
         const existing = members.find(member => member.id === memberId);
+        if (existing?.connected && existing.leaseExpiresAt <= Date.now()) {
+          throw Object.assign(new Error('Room connection lease expired.'), { statusCode: 410 });
+        }
+        if (existing && !existing.connected && existing.reconnectDeadline <= Date.now()) {
+          throw Object.assign(new Error('Reconnect window expired.'), { statusCode: 410 });
+        }
         const priorOperation = operation && room.joinOperations?.[operation.id];
         if (priorOperation) {
           if (priorOperation.requestHash !== operation.requestHash) {
@@ -206,14 +244,16 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
       return updateMember(code, playerId, member => {
         member.connected = false;
         member.reconnectDeadline = now + 5 * 60 * 1000;
+        delete member.connectionLeaseId;
       }, 'room:disconnect', operation);
     },
     async reconnect(code, playerId, now = Date.now(), operation) {
       return updateMember(code, playerId, member => {
-        if (!member.reconnectDeadline || member.reconnectDeadline < now) {
+        if (!member.reconnectDeadline || member.reconnectDeadline <= now) {
           throw Object.assign(new Error('Reconnect window expired.'), { statusCode: 410 });
         }
         member.connected = true;
+        member.leaseExpiresAt = now + RECONNECT_WINDOW_MS;
         delete member.reconnectDeadline;
       }, 'room:reconnect', operation);
     },
@@ -223,8 +263,9 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
         if (!room) return undefined;
         if (room.gameState) synchronizeMembership(room, room.gameState);
         const members = [...room.state.players, ...room.state.audience];
-        const expired = members.filter(member => !member.connected &&
-          typeof member.reconnectDeadline === 'number' && member.reconnectDeadline <= now);
+        const expired = members.filter(member => member.connected
+          ? typeof member.leaseExpiresAt === 'number' && member.leaseExpiresAt <= now
+          : typeof member.reconnectDeadline === 'number' && member.reconnectDeadline <= now);
         const abandonedCreation = members.length === 0 && !room.closedAt &&
           room.createdAt && room.createdAt <= now - 10 * 60 * 1000;
         if (!expired.length && !abandonedCreation) return room;
@@ -255,12 +296,20 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
         query: `SELECT c.code FROM c WHERE
           EXISTS(SELECT VALUE member FROM member IN c.state.players
             WHERE member.connected = false AND member.reconnectDeadline <= @now) OR
+          EXISTS(SELECT VALUE member FROM member IN c.state.players
+            WHERE member.connected = true AND member.leaseExpiresAt <= @now) OR
           EXISTS(SELECT VALUE member FROM member IN c.state.audience
             WHERE member.connected = false AND member.reconnectDeadline <= @now) OR
+          EXISTS(SELECT VALUE member FROM member IN c.state.audience
+            WHERE member.connected = true AND member.leaseExpiresAt <= @now) OR
           EXISTS(SELECT VALUE member FROM member IN c.gameState.players
             WHERE member.connected = false AND member.reconnectDeadline <= @now) OR
+          EXISTS(SELECT VALUE member FROM member IN c.gameState.players
+            WHERE member.connected = true AND member.leaseExpiresAt <= @now) OR
           EXISTS(SELECT VALUE member FROM member IN c.gameState.audience
             WHERE member.connected = false AND member.reconnectDeadline <= @now) OR
+          EXISTS(SELECT VALUE member FROM member IN c.gameState.audience
+            WHERE member.connected = true AND member.leaseExpiresAt <= @now) OR
           (NOT IS_DEFINED(c.closedAt) AND c.createdAt <= @emptyBefore AND
             ARRAY_LENGTH(c.state.players) = 0 AND ARRAY_LENGTH(c.state.audience) = 0)`,
         parameters: [
@@ -290,6 +339,17 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
     const member = [...room.state.players, ...room.state.audience].find(value => value.id === playerId);
     if (!member) throw Object.assign(new Error('Room membership not found.'), { statusCode: 404 });
     update(member);
+    if (event === 'room:disconnect') delete member.leaseExpiresAt;
+    const gameMember = [...(room.gameState?.players || []), ...(room.gameState?.audience || [])]
+      .find(value => value.id === playerId || value.username.toLowerCase() === member.username.toLowerCase());
+    if (gameMember) {
+      gameMember.connected = member.connected;
+      if (member.reconnectDeadline) gameMember.reconnectDeadline = member.reconnectDeadline;
+      else delete gameMember.reconnectDeadline;
+      delete gameMember.connectionLeaseId;
+      if (member.leaseExpiresAt) gameMember.leaseExpiresAt = member.leaseExpiresAt;
+      else delete gameMember.leaseExpiresAt;
+    }
     const result = event === 'room:disconnect'
       ? { reconnectDeadline: member.reconnectDeadline }
       : { role: member.role };
@@ -337,6 +397,8 @@ function synchronizeMembership(room, gameState) {
       submitted: Boolean(member.submitted),
       ...(member.inactive && { inactive: true }),
       ...(member.reconnectDeadline && { reconnectDeadline: member.reconnectDeadline }),
+      ...(member.connectionLeaseId && { connectionLeaseId: member.connectionLeaseId }),
+      ...(member.leaseExpiresAt && { leaseExpiresAt: member.leaseExpiresAt }),
     };
     return synchronized;
   };
@@ -370,6 +432,7 @@ function expireGameMembers(room, usernames) {
     member.inactive = true;
     delete member.reconnectDeadline;
     delete member.connectionLeaseId;
+    delete member.leaseExpiresAt;
     return member;
   };
   gameState.players = gameState.players.map(expire).filter(Boolean);
@@ -384,7 +447,7 @@ function expireGameMembers(room, usernames) {
 }
 
 function recordReservationExpiry(room, member) {
-  const deadline = member.reconnectDeadline;
+  const deadline = member.reconnectDeadline || member.leaseExpiresAt;
   const memberId = member.id || member.username.toLowerCase();
   const operationId = createHash('sha256')
     .update(`${room.code}:reservation-expire:${memberId}:${deadline}`).digest('hex');

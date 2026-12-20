@@ -1,6 +1,6 @@
 # Quiplash by Tom
 
-Run `npm install` and `npm start`, then open `http://localhost:8080`. Set `BACKEND` to your Azure Function App HTTPS URL and `AZURE_FUNCTION_API_KEY` to its Function key in `.env`. Configure `AI_URL` and `AI_KEY` in `.env` for Azure OpenAI prompt generation. The model is fixed in code to `gpt-5.4-nano` and the API version to `2024-12-01-preview`; environment variables cannot override them. Set `PORT` to change the game server port.
+Run `npm install` and `npm start`, then open `http://localhost:8080`. Set `BACKEND` to your Azure Function App HTTPS URL and `AZURE_FUNCTION_API_KEY` to its Function key in `.env`. Configure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_MODEL` (the Azure deployment name), and `AZURE_OPENAI_API_VERSION` for prompt generation through the Azure OpenAI SDK. Set `PORT` to change the game server port.
 
 Participants register and log in through same-origin HTTP endpoints. An `HttpOnly` session cookie authenticates Socket.IO and room APIs. After login, a user can create one room per session or join by its six-character code. A room assigns up to eight players; later arrivals become audience. Cosmos stores each room snapshot and uses ETags to reject stale writes. Disconnect recovery lasts five minutes. The server acknowledges game commands only after the room snapshot is saved.
 
@@ -12,7 +12,13 @@ The existing project is `comp3207-quiplash-516020`, in `europe-west2`. Do not cr
 
 Run `npm ci` and `npm test`. On PowerShell systems that block npm.ps1, use `npm.cmd`.
 
-The current configuration is for local testing. `.env` is excluded from deployment. Before deploying, configure `BACKEND`, `AZURE_FUNCTION_API_KEY`, `SERVICE_IDENTITY_SECRET`, `AI_KEY`, `REDIS_URL`, `AZURE_COSMOS_DB_CONNECTION_STRING`, `DATABASE_NAME`, `SESSION_JWT_SECRET`, and `APP_ORIGIN` in the runtime environment; configure the same `SERVICE_IDENTITY_SECRET` in the Azure Function App settings. Keep credentials out of Git. Production startup fails if `REDIS_URL` is missing because shared rate limits and Socket.IO broadcasts depend on it. A deployed service cannot reach the tester on your computer through `localhost:8181`.
+The current configuration is for local testing. `.env` is excluded from deployment. Before deploying, supply every value checked by `npm run deploy:preflight` to the GAE runtime, and configure the same `SERVICE_IDENTITY_SECRET` in the Azure Function App settings. Keep credentials out of Git. Production startup fails if `REDIS_URL` is missing because shared rate limits and Socket.IO broadcasts depend on it. A deployed service cannot reach the tester on your computer through `localhost:8181`.
+
+For GAE Flexible, Google Cloud Memorystore for Redis can provide the shared Redis service. Create it in the app's region on an authorized VPC, set `network.name` in `app.yaml` to that VPC, and set `REDIS_URL=redis://<PRIVATE_IP>:<PORT>` from the instance connection details. GAE Flexible can reach Memorystore on that network without a Serverless VPC Access connector. Confirm connectivity from both Node workers before deployment acceptance. The private IP and port are deployment settings, not Redis credentials.
+
+Store signing keys, Azure keys, the Cosmos connection string, and the Redis URL in Google Secret Manager. Give the GAE runtime service account `roles/secretmanager.secretAccessor` on only the required secrets. This repository does not yet fetch those secrets into `process.env`; merely creating them in Secret Manager or setting them in a local `.env` does not configure a deployed version. Add a startup secret-loading step and verify the deployed process receives the values before treating F11 as complete. Do not put secret values in `app.yaml` or the image.
+
+For a future startup loader, use Application Default Credentials from the GAE version service account and read explicit secret versions. Grant access per secret, keep values in memory, and never log them. The Cloud CLI deployment identity and the runtime service account are different principals: deploying a version does not grant that version access to secrets.
 
 `npm run gdeploy` runs `npm run deploy:preflight` before `gcloud app deploy`. The preflight checks required runtime variable names, URL schemes, and minimum secret lengths without printing secret values. It cannot verify Azure-side secret parity, Cosmos access, Redis connectivity, or the GAE image; those require the deployment environment.
 
@@ -45,8 +51,10 @@ DATABASE_NAME=quiplash
 SESSION_JWT_SECRET=at-least-32-random-bytes
 APP_ORIGIN=http://localhost:8080
 REDIS_URL=redis://localhost:6379
-AI_URL=https://YOUR-RESOURCE.openai.azure.com/
-AI_KEY=your-ai-key
+AZURE_OPENAI_ENDPOINT=https://YOUR-RESOURCE.openai.azure.com/
+AZURE_OPENAI_API_KEY=your-ai-key
+AZURE_OPENAI_MODEL=your-deployment-name
+AZURE_OPENAI_API_VERSION=your-supported-api-version
 ```
 
 Run `npm start` (or `npm.cmd start` in PowerShell). Restart after editing `.env`. Remote backend requests require HTTPS and send `AZURE_FUNCTION_API_KEY` in the `x-functions-key` header, never in the URL. Prompt creation and score awards also require a timestamped HMAC signature over the route, request body, username, and idempotency key. Set the same `SERVICE_IDENTITY_SECRET` in Node and the Azure Function App; never send it to the browser. This Function App uses an empty route prefix; do not append `/api`. For local tester use, set `BACKEND=http://localhost:8181`; loopback requests receive no Function key. Supply runtime values securely; `.env` is not deployed and keys must not be committed.

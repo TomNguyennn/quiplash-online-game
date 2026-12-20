@@ -89,13 +89,13 @@ function createSessionRoutes({ auth, sessions, origin, rateLimiter }) {
     if (!validateKey(request.headers['idempotency-key'])) {
       return response.status(400).json({ ok: false, message: 'A valid Idempotency-Key is required.' });
     }
-    sendSession(response, await sessions.refresh(readSessionToken(request)));
+    sendSession(response, await sessions.refresh(readSessionToken(request), request.headers['idempotency-key']));
   }));
   router.post('/logout', handle(async (request, response) => {
     if (!validateKey(request.headers['idempotency-key'])) {
       return response.status(400).json({ ok: false, message: 'A valid Idempotency-Key is required.' });
     }
-    try { await sessions.revoke(readSessionToken(request)); }
+    try { await sessions.revoke(readSessionToken(request), request.headers['idempotency-key']); }
     catch (error) { if (error.statusCode !== 401) throw error; }
     response.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: undefined });
     response.json({ ok: true });

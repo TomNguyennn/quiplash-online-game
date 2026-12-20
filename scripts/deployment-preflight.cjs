@@ -11,8 +11,10 @@ const REQUIRED_VALUES = [
   'BACKEND',
   'AZURE_FUNCTION_API_KEY',
   'SERVICE_IDENTITY_SECRET',
-  'AI_URL',
-  'AI_KEY',
+  'AZURE_OPENAI_ENDPOINT',
+  'AZURE_OPENAI_API_KEY',
+  'AZURE_OPENAI_API_VERSION',
+  'AZURE_OPENAI_MODEL',
 ];
 
 function findMissingValues(environment) {
@@ -58,8 +60,8 @@ function findInvalidValues(environment) {
   if (environment.BACKEND && !isSecureWebUrl(environment.BACKEND)) {
     invalid.push('BACKEND (must use HTTPS)');
   }
-  if (environment.AI_URL && !isSecureWebUrl(environment.AI_URL)) {
-    invalid.push('AI_URL (must use HTTPS)');
+  if (environment.AZURE_OPENAI_ENDPOINT && !isSecureWebUrl(environment.AZURE_OPENAI_ENDPOINT)) {
+    invalid.push('AZURE_OPENAI_ENDPOINT (must use HTTPS)');
   }
   if (environment.REDIS_URL && !hasAllowedProtocol(environment.REDIS_URL, ['redis:', 'rediss:'])) {
     invalid.push('REDIS_URL (must use redis:// or rediss://)');

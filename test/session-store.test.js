@@ -53,3 +53,17 @@ test('room creation completion returns the same code for retries', async () => {
   assert.equal(await sessions.setCreatedRoom('session-1', 'operation-1', 'ABC234'), true);
   assert.equal((await sessions.reserveRoomCreation('session-1', 'operation-1')).code, 'ABC234');
 });
+
+test('refresh and logout operations replay their committed session result', async () => {
+  const container = createContainer();
+  const sessions = createSessionStore(container);
+
+  assert.equal(await sessions.recordRefresh('session-1', 'refresh-1', 1000), 1000);
+  assert.equal(await sessions.recordRefresh('session-1', 'refresh-1', 2000), 1000);
+  await sessions.revokeWithOperation('session-1', 'logout-1');
+  await sessions.revokeWithOperation('session-1', 'logout-1');
+
+  assert.equal(container.session.revoked, true);
+  await assert.rejects(sessions.revokeWithOperation('session-1', 'logout-2'),
+    error => error.statusCode === 409);
+});

@@ -2,6 +2,7 @@
 
 const jwt = require('jsonwebtoken');
 const { randomUUID } = require('node:crypto');
+const { createGameOperation } = require('./idempotency');
 const ACCESS_SECONDS = 15 * 60;
 const SESSION_SECONDS = 24 * 60 * 60;
 
@@ -15,10 +16,10 @@ function createSessionService({ store, secret, now = () => Math.floor(Date.now()
   }
   const signing = { algorithm: 'HS256', issuer: 'quiplash', audience: 'quiplash-browser' };
 
-  function issue(session) {
+  function issue(session, issuedAt = now()) {
     return jwt.sign({
-      sid: session.id, sub: session.playerId, iat: now(),
-      exp: Math.min(now() + ACCESS_SECONDS, session.expiresAt),
+      sid: session.id, sub: session.playerId, iat: issuedAt,
+      exp: Math.min(issuedAt + ACCESS_SECONDS, session.expiresAt),
     }, secret, signing);
   }
 
@@ -60,13 +61,25 @@ function createSessionService({ store, secret, now = () => Math.floor(Date.now()
       }
     },
     authenticate,
-    async refresh(token) {
+    async refresh(token, key) {
       const session = await authenticate(token);
-      return { session, token: issue(session) };
+      const operation = createGameOperation(session.id, 'session:refresh', key, {});
+      const issuedAt = await store.recordRefresh(session.id, operation.id, now());
+      return { session, token: issue(session, issuedAt) };
     },
-    async revoke(token) {
-      const session = await authenticate(token);
-      await store.revoke(session.id);
+    async revoke(token, key) {
+      let claims;
+      try {
+        claims = jwt.verify(token, secret, {
+          algorithms: ['HS256'], issuer: signing.issuer, audience: signing.audience,
+          clockTimestamp: now(),
+        });
+      } catch { throw unauthorized(); }
+      if (typeof claims.sid !== 'string' || typeof claims.sub !== 'string') throw unauthorized();
+      const operation = createGameOperation(claims.sid, 'session:logout', key, {});
+      const session = await store.find(claims.sid);
+      if (!session || session.playerId !== claims.sub || session.expiresAt <= now()) throw unauthorized();
+      await store.revokeWithOperation(session.id, operation.id);
     },
     async reserveRoomCreation(sessionId, operationId) {
       return store.reserveRoomCreation(sessionId, operationId);

@@ -14,8 +14,10 @@ function validEnvironment() {
     BACKEND: 'https://functions.example',
     AZURE_FUNCTION_API_KEY: 'function-key',
     SERVICE_IDENTITY_SECRET: 'b'.repeat(32),
-    AI_URL: 'https://ai.example',
-    AI_KEY: 'ai-key',
+    AZURE_OPENAI_ENDPOINT: 'https://ai.example',
+    AZURE_OPENAI_API_KEY: 'ai-key',
+    AZURE_OPENAI_API_VERSION: '2024-12-01-preview',
+    AZURE_OPENAI_MODEL: 'test-deployment',
   };
 }
 

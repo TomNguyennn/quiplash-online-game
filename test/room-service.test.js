@@ -55,8 +55,8 @@ function createRoomCollection(partitionKeyPath = '/code') {
             const resources = [...rooms.values()].filter(room => {
               const members = [...(room.state.players || []), ...(room.state.audience || [])];
               const gameMembers = [...(room.gameState?.players || []), ...(room.gameState?.audience || [])];
-              return [...members, ...gameMembers].some(member => !member.connected &&
-                  member.reconnectDeadline <= now) ||
+              return [...members, ...gameMembers].some(member => member.connected
+                ? member.leaseExpiresAt <= now : member.reconnectDeadline <= now) ||
                 (!room.closedAt && room.createdAt <= emptyBefore && members.length === 0);
             }).map(room => ({ code: room.code }));
             return { resources };
@@ -107,9 +107,91 @@ test('a newly created room accepts its first socket join and publishes the lobby
 
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.roomCode, room.code);
-  assert.deepEqual(lobby.at(-1).players, []);
+  assert.deepEqual(lobby.at(-1).players, ['Alice']);
   assert.equal(lobby.at(-1).phase, 'lobby');
   assert.deepEqual((await rooms.loadGameState(room.code)).state.players.map(player => player.username), ['Alice']);
+});
+
+test('socket join retries keep one handler and switching rooms removes old subscriptions', async () => {
+  const rooms = createRoomService(createRoomCollection());
+  const firstRoom = await rooms.create({ playerId: 'player-1', username: 'Alice' });
+  const secondRoom = await rooms.create({ playerId: 'player-1', username: 'Alice' });
+  const io = new EventEmitter();
+  const display = new EventEmitter();
+  io.sockets = { sockets: new Map() };
+  io.to = () => ({ emit() {}, disconnectSockets() {} });
+  io.of = () => ({ on: display.on.bind(display), to: () => ({ emit() {} }) });
+  const socket = new EventEmitter();
+  socket.id = 'player-socket';
+  socket.data = { session: { playerId: 'player-1', username: 'Alice' } };
+  const joinedRooms = new Set();
+  socket.join = async roomId => joinedRooms.add(roomId);
+  socket.leave = async roomId => joinedRooms.delete(roomId);
+  io.sockets.sockets.set(socket.id, socket);
+  attachGame(io, { sessions: {}, rooms });
+  io.emit('connection', socket);
+  const join = (code, key) => new Promise(resolve => socket.emit('game:room:join',
+    { code, idempotencyKey: key }, resolve));
+
+  assert.equal((await join(firstRoom.code, 'join-first-room-001')).ok, true);
+  assert.equal((await join(firstRoom.code, 'join-first-room-001')).ok, true);
+  assert.equal(socket.listenerCount('answer:submit'), 1);
+  assert.equal((await join(secondRoom.code, 'join-second-room-001')).ok, true);
+  assert.equal(socket.listenerCount('answer:submit'), 1);
+  assert.deepEqual([...joinedRooms], [secondRoom.roomId]);
+
+  const displaySocket = new EventEmitter();
+  displaySocket.data = {};
+  const displayRooms = new Set();
+  displaySocket.join = async roomId => displayRooms.add(roomId);
+  displaySocket.leave = async roomId => displayRooms.delete(roomId);
+  display.emit('connection', displaySocket);
+  const joinDisplay = code => new Promise(resolve => displaySocket.emit('display:room:join', { code }, resolve));
+  assert.equal((await joinDisplay(firstRoom.code)).ok, true);
+  assert.equal((await joinDisplay(secondRoom.code)).ok, true);
+  assert.deepEqual([...displayRooms], [secondRoom.roomId]);
+});
+
+test('concurrent first joins share one room engine load', async () => {
+  const io = new EventEmitter();
+  io.sockets = { sockets: new Map() };
+  io.to = () => ({ emit() {}, disconnectSockets() {} });
+  io.of = () => ({ on() {}, to: () => ({ emit() {} }) });
+  let storedState = createGameState();
+  let etag = 'version-1';
+  let loads = 0;
+  let releaseEngineLoad;
+  const engineLoad = new Promise(resolve => { releaseEngineLoad = resolve; });
+  const room = { code: 'ABC234', roomId: 'room-1' };
+  const rooms = {
+    async loadGameState() {
+      if (++loads === 3) await engineLoad;
+      return { state: structuredClone(storedState), etag };
+    },
+    async join(_code, identity) {
+      return { room, member: { role: 'player', username: identity.username }, status: 'PLAYER_ADDED' };
+    },
+    async saveGameState(_code, state) {
+      storedState = structuredClone(state);
+      etag = `version-${Number(etag.split('-')[1]) + 1}`;
+      return { etag };
+    },
+  };
+  attachGame(io, { sessions: {}, rooms });
+  const joins = ['Alice', 'Bobby'].map((username, index) => {
+    const socket = new EventEmitter();
+    socket.id = `socket-${index}`;
+    socket.data = { session: { playerId: `player-${index}`, username } };
+    socket.join = async () => {};
+    io.sockets.sockets.set(socket.id, socket);
+    io.emit('connection', socket);
+    return new Promise(resolve => socket.emit('game:room:join',
+      { code: room.code, idempotencyKey: `concurrent-join-key-${index}` }, resolve));
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  releaseEngineLoad();
+  assert.ok((await Promise.all(joins)).every(result => result.ok));
+  assert.equal(loads, 5);
 });
 
 test('room snapshots carry the ETag used for the next conditional save', async () => {
@@ -262,6 +344,89 @@ test('room membership uses stable player identity across browser sessions', asyn
   assert.equal(reconnect.room.hostId, 'host-player');
 });
 
+test('HTTP seat reservations keep their roles when sockets arrive in reverse order', async () => {
+  const rooms = createRoomService(createRoomCollection());
+  const room = await rooms.create({ id: 'host-session' });
+  const identities = Array.from({ length: 9 }, (_, index) => ({
+    playerId: `player-${index}`, username: `Player ${index}`,
+  }));
+  for (const identity of identities) await rooms.join(room.code, identity);
+  const io = new EventEmitter();
+  io.of = () => new EventEmitter();
+  io.sockets = { sockets: new Map() };
+  const initialState = await rooms.loadGameState(room.code);
+  attachGame(io, {
+    sessions: {}, roomCode: room.roomId, initialState,
+    loadState: () => rooms.loadGameState(room.code),
+    saveState: (_key, state, etag) => rooms.saveGameState(room.code, state, etag),
+  });
+  const roles = [];
+  for (const identity of identities.reverse()) {
+    const socket = new EventEmitter();
+    socket.id = identity.playerId;
+    socket.data = { session: identity };
+    io.sockets.sockets.set(socket.id, socket);
+    io.emit('connection', socket);
+    const result = await new Promise(resolve => socket.emit('auth:login',
+      { idempotencyKey: `reserved-seat-${identity.playerId}` }, resolve));
+    roles.push(result.role);
+  }
+
+  assert.deepEqual(roles, ['audience', ...Array(8).fill('player')]);
+  const saved = await rooms.findByCode(room.code);
+  assert.equal(saved.state.players.length, 8);
+  assert.equal(saved.state.audience.length, 1);
+  assert.equal(saved.gameState.players.length, 8);
+  assert.equal(saved.gameState.audience.length, 1);
+});
+
+test('HTTP recovery updates the game snapshot and rejects the exact expiry time', async () => {
+  const rooms = createRoomService(createRoomCollection());
+  const room = await rooms.create({ id: 'host-session' });
+  const identity = { playerId: 'player-1', username: 'Alice' };
+  await rooms.join(room.code, identity);
+  const snapshot = await rooms.loadGameState(room.code);
+  snapshot.state.players[0].connected = true;
+  snapshot.state.players[0].connectionLeaseId = 'old-socket';
+  await rooms.saveGameState(room.code, snapshot.state, snapshot.etag);
+
+  await rooms.disconnect(room.code, identity.playerId, 1000);
+  let saved = await rooms.findByCode(room.code);
+  assert.equal(saved.gameState.players[0].connected, false);
+  assert.equal(saved.gameState.players[0].connectionLeaseId, undefined);
+  assert.equal(saved.gameState.players[0].reconnectDeadline, 301000);
+  await assert.rejects(rooms.reconnect(room.code, identity.playerId, 301000),
+    error => error.statusCode === 410);
+  await rooms.reconnect(room.code, identity.playerId, 300999);
+  saved = await rooms.findByCode(room.code);
+  assert.equal(saved.gameState.players[0].connected, true);
+  assert.equal(saved.gameState.players[0].reconnectDeadline, undefined);
+  assert.equal(saved.gameState.players[0].leaseExpiresAt, 600999);
+});
+
+test('an unrenewed connected lease expires after a worker stops', async () => {
+  const container = createRoomCollection();
+  const rooms = createRoomService(container);
+  const room = await rooms.create({ id: 'host-session' });
+  const identity = { playerId: 'player-1', username: 'Alice' };
+  await rooms.join(room.code, identity);
+  const snapshot = await rooms.loadGameState(room.code);
+  snapshot.state.players[0].connected = true;
+  snapshot.state.players[0].connectionLeaseId = 'socket-1';
+  snapshot.state.players[0].leaseExpiresAt = 1000;
+  await rooms.saveGameState(room.code, snapshot.state, snapshot.etag);
+
+  assert.equal(await rooms.renewMemberLease(room.code, identity.playerId, 'socket-1', 900), true);
+  assert.equal(await rooms.renewMemberLease(room.code, identity.playerId, 'replaced-socket', 950), false);
+  await rooms.expireAllReservations(300899);
+  assert.equal((await rooms.findByCode(room.code)).state.players.length, 1);
+  await rooms.expireAllReservations(300900);
+  const expired = await rooms.findByCode(room.code);
+  assert.equal(expired.state.players.length, 0);
+  assert.equal(expired.gameState.players.length, 0);
+  assert.equal(expired.closedAt, 300900);
+});
+
 test('the persisted room phase sends late joins to the audience', async () => {
   const container = createRoomCollection();
   const rooms = createRoomService(container);
@@ -382,6 +547,81 @@ test('room snapshots reject stale ETags instead of overwriting newer state', asy
     error => error.statusCode === 409,
   );
   assert.deepEqual(container.room.gameState, { phase: 'voting' });
+});
+
+test('a failed room save cannot replay an uncommitted answer as success', async () => {
+  const io = new EventEmitter();
+  io.of = () => new EventEmitter();
+  io.sockets = { sockets: new Map() };
+  let storedState = createGameState();
+  let etag = 'version-1';
+  let failNextSave = false;
+  attachGame(io, {
+    sessions: {}, roomCode: 'room-1', initialState: { state: storedState, etag },
+    loadState: async () => ({ state: structuredClone(storedState), etag }),
+    saveState: async (_code, nextState, expectedEtag) => {
+      assert.equal(expectedEtag, etag);
+      if (failNextSave) {
+        failNextSave = false;
+        throw Object.assign(new Error('Storage unavailable'), { statusCode: 503 });
+      }
+      storedState = structuredClone(nextState);
+      etag = `version-${Number(etag.split('-')[1]) + 1}`;
+      return { etag };
+    },
+  });
+  const socket = new EventEmitter();
+  socket.id = 'socket-1';
+  socket.data = { session: { playerId: 'player-1', username: 'Alice' } };
+  io.sockets.sockets.set(socket.id, socket);
+  io.emit('connection', socket);
+  await new Promise(resolve => socket.emit('auth:login', { idempotencyKey: 'answer-test-login-001' }, resolve));
+  storedState.phase = 'answers';
+  storedState.prompts = [{ id: 'prompt-1', answerers: ['Alice'], answers: {}, votes: {} }];
+  etag = 'version-3';
+  failNextSave = true;
+  const answer = { promptId: 'prompt-1', text: 'An answer', idempotencyKey: 'answer-retry-key-001' };
+  const first = await new Promise(resolve => socket.emit('answer:submit', answer, resolve));
+  assert.equal(first.statusCode, 503);
+  assert.equal(storedState.prompts[0].answers.Alice, undefined);
+
+  const retry = await new Promise(resolve => socket.emit('answer:submit', answer, resolve));
+  assert.equal(retry.ok, true);
+  assert.equal(storedState.prompts[0].answers.Alice, 'An answer');
+});
+
+test('private prompts reach a member on another worker through the socket room', async () => {
+  const io = new EventEmitter();
+  io.of = () => new EventEmitter();
+  const localSocket = new EventEmitter();
+  localSocket.id = 'local-socket';
+  localSocket.data = { session: { playerId: 'local-player', username: 'Alice' } };
+  io.sockets = { sockets: new Map([[localSocket.id, localSocket]]) };
+  const remoteEvents = [];
+  io.to = socketId => ({ emit(event, value) {
+    if (socketId === 'remote-socket') remoteEvents.push({ event, value });
+  } });
+  const state = createGameState();
+  state.phase = 'answers';
+  state.players = [{ id: 'remote-player', username: 'Bobby', role: 'player',
+    connected: true, connectionLeaseId: 'remote-socket' }];
+  state.prompts = [{ id: 'prompt-1', text: 'Secret prompt', answerers: ['Bobby'], answers: {}, votes: {} }];
+  attachGame(io, {
+    sessions: {}, roomCode: 'room-1', initialState: { state, etag: 'version-1' },
+    saveState: async () => ({ etag: 'version-2' }),
+  });
+  io.emit('connection', localSocket);
+  await new Promise(resolve => localSocket.emit('auth:login',
+    { idempotencyKey: 'remote-prompt-login-001' }, resolve));
+
+  assert.deepEqual(remoteEvents.at(-1), { event: 'game:private', value: {
+    username: 'Bobby', hasVoted: false, role: 'player',
+    prompts: [{ id: 'prompt-1', text: 'Secret prompt' }],
+  } });
+  state.players[0].connectionLeaseId = 'replacement-socket';
+  await new Promise(resolve => localSocket.emit('auth:login',
+    { idempotencyKey: 'remote-prompt-login-002' }, resolve));
+  assert.equal(remoteEvents.length, 1);
 });
 
 test('concurrent room joins allocate eight seats and send the ninth member to the audience', async () => {
@@ -774,6 +1014,52 @@ test('restored final score work is claimed and verified before its snapshot comm
   assert.equal(verifiedWorkerId, claimedWorkerId);
   assert.equal(storedState.pendingScorePersistence, undefined);
   assert.equal(etag, 'version-3');
+  assert.ok(storedState.operationReceipts[state.pendingScorePersistence.operation.id]);
+});
+
+test('pending final scores resume after another worker lease expires without a command', async context => {
+  const io = new EventEmitter();
+  io.of = () => new EventEmitter();
+  io.sockets = { sockets: new Map() };
+  const state = createGameState();
+  addMember(state, { username: 'Alice', connected: true });
+  state.phase = 'finished';
+  state.pendingScorePersistence = {
+    operation: createGameOperation('player-1', 'game:end', 'expired-score-lease-001', {}),
+    result: { ok: true }, scores: { Alice: 100 }, gameId: 'game-1',
+    lease: { workerId: 'dead-worker', expiresAt: Date.now() + 20 },
+  };
+  let storedState = structuredClone(state);
+  let etag = 'version-1';
+  const award = context.mock.method(playerService, 'updateScore', async () => ({ ok: true }));
+  attachGame(io, {
+    sessions: {}, roomCode: 'room-1', initialState: { state, etag },
+    loadState: async () => ({ state: structuredClone(storedState), etag }),
+    claimPendingScorePersistence: async (_code, workerId) => {
+      if (storedState.pendingScorePersistence.lease.expiresAt > Date.now()) return undefined;
+      storedState.pendingScorePersistence.lease = { workerId, expiresAt: Date.now() + 60_000 };
+      etag = 'version-2';
+      return { state: structuredClone(storedState), etag };
+    },
+    loadOwnedPendingScorePersistence: async () => ({ state: structuredClone(storedState), etag }),
+    saveState: async (_code, nextState, expectedEtag) => {
+      assert.equal(expectedEtag, etag);
+      storedState = structuredClone(nextState);
+      etag = 'version-3';
+      return { etag };
+    },
+  });
+
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('Score recovery timed out')), 1000);
+    const poll = setInterval(() => {
+      if (storedState.pendingScorePersistence) return;
+      clearInterval(poll);
+      clearTimeout(timeout);
+      resolve();
+    }, 10);
+  });
+  assert.equal(award.mock.callCount(), 1);
   assert.ok(storedState.operationReceipts[state.pendingScorePersistence.operation.id]);
 });
 

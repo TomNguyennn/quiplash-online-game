@@ -14,8 +14,39 @@ function createSessionStore(container) {
         throw error;
       }
     },
-    async revoke(id) {
-      await container.item(id, id).patch([{ op: 'add', path: '/revoked', value: true }]);
+    async recordRefresh(id, operationId, issuedAt) {
+      const item = container.item(id, id);
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const { resource: session } = await item.read();
+        if (session.refreshOperations?.[operationId]) return session.refreshOperations[operationId];
+        if (session.revoked) throw Object.assign(new Error('Session expired.'), { statusCode: 401 });
+        session.refreshOperations ||= {};
+        session.refreshOperations[operationId] = issuedAt;
+        try {
+          await item.replace(session, { ifMatch: session._etag });
+          return issuedAt;
+        } catch (error) {
+          if (error.code !== 412) throw error;
+        }
+      }
+      throw Object.assign(new Error('Session changed; retry refresh.'), { statusCode: 409 });
+    },
+    async revokeWithOperation(id, operationId) {
+      const item = container.item(id, id);
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const { resource: session } = await item.read();
+        if (session.logoutOperationId === operationId) return;
+        if (session.revoked) throw Object.assign(new Error('Session was logged out with another key.'), { statusCode: 409 });
+        session.revoked = true;
+        session.logoutOperationId = operationId;
+        try {
+          await item.replace(session, { ifMatch: session._etag });
+          return;
+        } catch (error) {
+          if (error.code !== 412) throw error;
+        }
+      }
+      throw Object.assign(new Error('Session changed; retry logout.'), { statusCode: 409 });
     },
     async reserveRoomCreation(id, operationId) {
       const item = container.item(id, id);

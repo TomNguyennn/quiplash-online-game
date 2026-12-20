@@ -24,27 +24,35 @@ function attachGame(io, options = {}) {
   let state = restoreGameState(initialState && 'state' in initialState ? initialState.state : initialState);
   state.operationReceipts ||= {};
   let roomEtag = initialState?.etag;
+  let stateCurrent = true;
   const scorePersistenceWorkerId = randomUUID();
   const roundPreparationWorkerId = randomUUID();
   const runningRoundPreparations = new Set();
   const roundPreparationTimers = new Map();
+  let scorePersistenceTimer;
   const display = io.of ? io.of('/display') : null;
   display?.on('connection', socket => socket.emit('display:state', buildDisplayState(state)));
   const connections = new Map();
+  const socketListeners = new WeakMap();
   const disconnectTimers = new Map();
   let advancing = false;
   let persistence = Promise.resolve();
   let commandQueue = Promise.resolve();
   let activeCommand;
 
+  function onGame(socket, event, listener) {
+    socket.on(event, listener);
+    socketListeners.get(socket)?.push([event, listener]);
+  }
+
   function registerSerializedCommand(socket, event, handler) {
-    socket.on(event, (...arguments_) => {
+    onGame(socket, event, (...arguments_) => {
       return commandQueue = commandQueue.catch(() => {}).then(() => handler(...arguments_));
     });
   }
 
   function registerCommand(socket, event, handler) {
-    socket.on(event, (...arguments_) => {
+    onGame(socket, event, (...arguments_) => {
       if (!roomCode) return handler(...arguments_);
       const acknowledgementIndex = arguments_.findLastIndex(value => typeof value === 'function');
       if (acknowledgementIndex < 0) return;
@@ -73,12 +81,18 @@ function attachGame(io, options = {}) {
         return;
       }
       return commandQueue = commandQueue.catch(() => {}).then(async () => {
+        if (!stateCurrent && !options.loadState) {
+          acknowledge(failure('Room state could not be reloaded.', 503));
+          return;
+        }
         if (options.loadState) {
           try {
             const latest = await options.loadState(roomCode);
-            if (latest?.etag && latest.etag !== roomEtag) {
+            if (!stateCurrent && !latest?.etag) throw new Error('Room state could not be reloaded.');
+            if (latest?.etag && (!stateCurrent || latest.etag !== roomEtag)) {
               state = restoreGameState(latest.state);
               roomEtag = latest.etag;
+              stateCurrent = true;
               for (const member of [...state.players, ...state.audience]) {
                 if (!member.connected && member.reconnectDeadline) scheduleDisconnectExpiry(member);
               }
@@ -210,15 +224,19 @@ function attachGame(io, options = {}) {
   }
 
   async function publish(operationResult) {
+    if (!stateCurrent) throw new Error('Room state must be reloaded before saving.');
     if (activeCommand && operationResult?.ok) recordGameOperation(state, activeCommand, operationResult);
     if (roomCode && options.saveState) {
       const snapshot = serializeGameState(state);
       const expectedEtag = roomEtag;
       const write = persistence.then(() => options.saveState(roomCode, snapshot, expectedEtag)).catch(async error => {
-        if (error.statusCode === 409 && options.loadState) {
+        stateCurrent = false;
+        if (options.loadState) {
           const latest = await options.loadState(roomCode);
-          state = restoreGameState(latest?.state ?? latest);
-          roomEtag = latest?.etag;
+          if (!latest?.etag) throw new Error('Room state could not be reloaded.');
+          state = restoreGameState(latest.state);
+          roomEtag = latest.etag;
+          stateCurrent = true;
           for (const member of [...state.players, ...state.audience]) {
             if (!member.connected && member.reconnectDeadline) scheduleDisconnectExpiry(member);
           }
@@ -241,6 +259,7 @@ function attachGame(io, options = {}) {
     if (roomCode && options.claimPendingScorePersistence) {
       const claim = await options.claimPendingScorePersistence(roomCode, scorePersistenceWorkerId);
       if (!claim) {
+        scheduleScorePersistenceRetry();
         if (activeCommand) {
           throw Object.assign(new Error('Final scores are being saved by another worker.'), {
             statusCode: 409,
@@ -272,11 +291,35 @@ function attachGame(io, options = {}) {
       if (pending.operation) recordGameOperation(state, pending.operation, pending.result);
       delete state.pendingScorePersistence;
       await publish();
+      clearTimeout(scorePersistenceTimer);
+      scorePersistenceTimer = undefined;
       resetEmptyGame();
       return pending.result;
     } finally {
       activeCommand = previousCommand;
     }
+  }
+
+  async function scheduleScorePersistenceRetry() {
+    if (!options.loadState || scorePersistenceTimer) return;
+    let delay = 1000;
+    try {
+      const latest = await options.loadState(roomCode);
+      const pending = latest?.state?.pendingScorePersistence;
+      if (!pending) return;
+      delay = Math.max(100, (pending.lease?.expiresAt || Date.now()) - Date.now() + 50);
+    } catch (error) {
+      console.error('Could not schedule final score persistence:', error.statusCode || 'storage error');
+    }
+    scorePersistenceTimer = setTimeout(() => {
+      scorePersistenceTimer = undefined;
+      commandQueue = commandQueue.catch(() => {}).then(() => completePendingScorePersistence())
+        .catch(error => {
+          console.error('Could not resume final score persistence:', error.statusCode || 'storage error');
+          return scheduleScorePersistenceRetry();
+        });
+    }, delay);
+    scorePersistenceTimer.unref?.();
   }
 
   async function beginRoundPreparation(action, acknowledge) {
@@ -431,21 +474,25 @@ function attachGame(io, options = {}) {
       prompt: state.prompts[state.promptIndex] && publicPrompt(state.prompts[state.promptIndex], state.phase),
     };
     io.emit('game:state', publicState);
-    for (const [, socketId] of connections) {
-      const socket = io.sockets.sockets.get(socketId);
-      if (!socket) continue;
-      const username = socket.data.username;
-      socket.emit('game:private', {
+    for (const member of [...state.players, ...state.audience]) {
+      if (!member.connected || !member.connectionLeaseId) continue;
+      const username = member.username;
+      const privateState = {
         username,
         hasVoted: Boolean(state.prompts[state.promptIndex]?.votes[username]),
-        role: [...state.players, ...state.audience].find(member => member.username === username)?.role,
+        role: member.role,
         prompts: state.phase === 'answers' && !state.players.some(player => player.username === username && player.resumeAfterRound === state.round) ? state.prompts.filter(prompt => prompt.answerers.includes(username) && !prompt.answers[username]).map(prompt => ({ id: prompt.id, text: prompt.text })) : [],
-      });
+      };
+      if (io.to) io.to(member.connectionLeaseId).emit('game:private', privateState);
+      else io.sockets.sockets.get(member.connectionLeaseId)?.emit('game:private', privateState);
     }
   }
 
   io.on('connection', socket => {
-    socket.use?.((packet, next) => {
+    const listeners = [];
+    let leaseTimer;
+    socketListeners.set(socket, listeners);
+    if (!roomCode) socket.use?.((packet, next) => {
       if (roomCode && socket.data.roomId !== roomCode) return next(new Error('Socket is not in this room.'));
       if (packet[0].startsWith('auth:') || connections.get(socket.data.username?.toLowerCase()) === socket.id) return next();
       const acknowledge = packet[packet.length - 1];
@@ -485,9 +532,9 @@ function attachGame(io, options = {}) {
       socket.disconnect(true);
       resetEmptyGame();
     });
-    socket.on('auth:register', async (credentials, ack) => respond(ack, () => sessions
+    onGame(socket, 'auth:register', async (credentials, ack) => respond(ack, () => sessions
       ? failure('Use HTTP registration.', 400) : auth.register(credentials)));
-    socket.on('game:operation:status', async ({ operationId } = {}, acknowledge) => {
+    onGame(socket, 'game:operation:status', async ({ operationId } = {}, acknowledge) => {
       if (typeof acknowledge !== 'function') return;
       const actorId = socket.data.session?.playerId;
       if (!actorId || typeof operationId !== 'string' || !/^[a-f0-9]{64}$/.test(operationId)) {
@@ -532,6 +579,7 @@ function attachGame(io, options = {}) {
         member.connected = true;
         member.inactive = false;
         member.connectionLeaseId = socket.id;
+        if (roomCode) member.leaseExpiresAt = Date.now() + RECONNECT_WINDOW_MS;
         delete member.reconnectDeadline;
         socket.data.username = member.username;
         if (!state.admin) state.admin = member.role === 'player' ? member.username : null;
@@ -539,6 +587,14 @@ function attachGame(io, options = {}) {
         const response = { ok: true, player: { username: member.username },
           role: member.role, membershipStatus: status };
         await publish(response);
+        if (options.renewLease && socket.data.session?.playerId) {
+          clearInterval(leaseTimer);
+          leaseTimer = setInterval(() => options.renewLease(roomCode, socket.data.session.playerId, socket.id)
+            .then(renewed => { if (!renewed) clearInterval(leaseTimer); })
+            .catch(error => console.error('Could not renew room lease:', error.statusCode || 'storage error')),
+          60 * 1000);
+          leaseTimer.unref?.();
+        }
         if (replacedConnectionId && replacedConnectionId !== socket.id) {
           io.disconnectSocket?.(replacedConnectionId);
         }
@@ -668,7 +724,8 @@ function attachGame(io, options = {}) {
       finally { advancing = false; resetEmptyGame(); }
     });
 
-    socket.on('disconnect', () => {
+    const disconnect = () => {
+      clearInterval(leaseTimer);
       const username = socket.data.username;
       if (!username) return;
       const persistDisconnect = async () => {
@@ -701,6 +758,7 @@ function attachGame(io, options = {}) {
             member.connected = false;
             member.reconnectDeadline = Date.now() + RECONNECT_WINDOW_MS;
             delete member.connectionLeaseId;
+            delete member.leaseExpiresAt;
             const previousCommand = activeCommand;
             activeCommand = operation;
             try {
@@ -730,13 +788,21 @@ function attachGame(io, options = {}) {
         : persistDisconnect();
       commandQueue = roomCode ? disconnect.catch(() => {}) : commandQueue;
       disconnect.catch(error => console.error('Could not persist disconnect state:', error.statusCode || 'storage error'));
-    });
+    };
+    onGame(socket, 'disconnect', disconnect);
     socket.emit('game:state', { promptShortage: state.promptShortage, promptNotice: state.promptNotice, phase: state.phase, round: state.round, admin: state.admin, players: state.players.map(p => p.username), audience: state.audience.map(p => p.username), scores: visibleScores(state) });
+    return () => {
+      disconnect();
+      clearInterval(leaseTimer);
+      for (const [event, listener] of listeners) socket.off(event, listener);
+      socketListeners.delete(socket);
+    };
   });
 
   if (state.pendingScorePersistence) {
     commandQueue = commandQueue.then(() => completePendingScorePersistence()).catch(error => {
       console.error('Could not resume final score persistence:', error.statusCode || 'storage error');
+      return scheduleScorePersistenceRetry();
     });
   }
   if (state.pendingRoundPreparation) {
@@ -747,13 +813,33 @@ function attachGame(io, options = {}) {
 
 function attachRoomGames(io, { sessions, rooms }) {
   const games = new Map();
+  const cleanupTimer = setInterval(async () => {
+    for (const [roomId, game] of games) {
+      try {
+        const room = await rooms.findByCode(game.code);
+        if (!room || room.closedAt) games.delete(roomId);
+      } catch (error) {
+        console.error('Could not check room engine cache:', error.statusCode || 'storage error');
+      }
+    }
+  }, 10 * 60 * 1000);
+  cleanupTimer.unref?.();
 
   async function gameFor(room) {
     const roomId = room.roomId;
-    if (games.has(roomId)) return games.get(roomId);
+    if (games.has(roomId)) return games.get(roomId).creation;
+    const creation = createRoomGame(room);
+    games.set(roomId, { code: room.code, creation });
+    try { return await creation; }
+    catch (error) { games.delete(roomId); throw error; }
+  }
+
+  async function createRoomGame(room) {
+    const roomId = room.roomId;
     const scopedIo = new EventEmitter();
     scopedIo.sockets = io.sockets;
     scopedIo.emit = (event, ...values) => io.to(roomId).emit(event, ...values);
+    scopedIo.to = socketId => io.to(socketId);
     scopedIo.disconnectSocket = socketId => io.to(socketId).disconnectSockets(true);
     scopedIo.of = () => ({
       on() {},
@@ -769,6 +855,7 @@ function attachRoomGames(io, { sessions, rooms }) {
     attachGame(scopedIo, { sessions, roomCode: room.roomId, initialState,
       saveState: (key, state, etag) => rooms.saveGameState(room.code, state, etag),
       loadState: () => rooms.loadGameState(room.code),
+      renewLease: (_key, playerId, socketId) => rooms.renewMemberLease(room.code, playerId, socketId),
       claimPendingScorePersistence: (_key, workerId) =>
         rooms.claimPendingScorePersistence(room.code, workerId),
       loadOwnedPendingScorePersistence: (_key, workerId, operationId) =>
@@ -778,18 +865,21 @@ function attachRoomGames(io, { sessions, rooms }) {
       loadOwnedPendingRoundPreparation: (_key, workerId, operationId) =>
         rooms.loadOwnedPendingRoundPreparation(room.code, workerId, operationId),
     });
-    const game = { connect: socket => connectListeners.forEach(listener => listener(socket)) };
-    games.set(roomId, game);
-    return game;
+    return { connect: socket => connectListeners.map(listener => listener(socket)) };
   }
 
   io.on('connection', socket => {
+    let joinedGame;
+    let joinQueue = Promise.resolve();
     socket.on('auth:login', (_credentials, acknowledge) => {
       if (typeof acknowledge !== 'function') return;
       if (!socket.data.session) return acknowledge(failure('Log in again.', 401));
       acknowledge({ ok: true, player: { username: socket.data.session.username } });
     });
-    socket.on('game:room:join', async (payload = {}, acknowledge) => {
+    socket.on('game:room:join', (payload = {}, acknowledge) => {
+      joinQueue = joinQueue.catch(() => {}).then(() => joinRoom(payload, acknowledge));
+    });
+    async function joinRoom(payload, acknowledge) {
       if (typeof acknowledge !== 'function') return;
       if (!socket.data.session) return acknowledge(failure('Log in again.', 401));
       try {
@@ -799,16 +889,30 @@ function attachRoomGames(io, { sessions, rooms }) {
         const snapshot = await rooms.loadGameState(code);
         const priorParticipant = [...(snapshot?.state?.players || []), ...(snapshot?.state?.audience || [])]
           .find(member => member.username.toLowerCase() === socket.data.session.username.toLowerCase());
+        if (priorParticipant?.connected && priorParticipant.leaseExpiresAt <= Date.now()) {
+          return acknowledge({ ok: false, statusCode: 410, message: 'The connection lease has expired.' });
+        }
         if (priorParticipant && !priorParticipant.connected &&
             (!priorParticipant.reconnectDeadline || priorParticipant.reconnectDeadline <= Date.now())) {
           return acknowledge({ ok: false, statusCode: 410, message: 'The five-minute reconnect window has expired.' });
         }
         const { room, member, status } = await rooms.join(code, socket.data.session, operation);
-        await socket.join(room.roomId);
-        socket.data.roomCode = room.code;
-        socket.data.roomId = room.roomId;
         const game = await gameFor(room);
-        game.connect(socket);
+        if (joinedGame?.roomId !== room.roomId) {
+          if (joinedGame) {
+            const previousGame = joinedGame;
+            previousGame.detach.forEach(detach => detach());
+            joinedGame = undefined;
+            await socket.leave(previousGame.roomId);
+            delete socket.data.username;
+            delete socket.data.role;
+            socket.data.quit = false;
+          }
+          await socket.join(room.roomId);
+          socket.data.roomCode = room.code;
+          socket.data.roomId = room.roomId;
+          joinedGame = { roomId: room.roomId, detach: game.connect(socket) };
+        }
         const login = socket.listeners('auth:login').at(-1);
         login?.({ idempotencyKey: payload.idempotencyKey }, result => acknowledge({ ...result, roomCode: room.code,
           membershipStatus: status, role: member.role }));
@@ -816,14 +920,20 @@ function attachRoomGames(io, { sessions, rooms }) {
       } catch (error) {
         acknowledge(failure(error));
       }
-    });
+    }
   });
   io.of('/display')?.on('connection', socket => {
-    socket.on('display:room:join', async (payload = {}, acknowledge) => {
+    let joinQueue = Promise.resolve();
+    socket.on('display:room:join', (payload = {}, acknowledge) => {
+      joinQueue = joinQueue.catch(() => {}).then(() => joinDisplayRoom(payload, acknowledge));
+    });
+    async function joinDisplayRoom(payload, acknowledge) {
       try {
         const room = await rooms.findByCode(payload.code);
         if (!room) return acknowledge?.({ ok: false, message: 'Room not found.' });
+        if (socket.data.roomId && socket.data.roomId !== room.roomId) await socket.leave(socket.data.roomId);
         await socket.join(room.roomId);
+        socket.data.roomId = room.roomId;
         const snapshot = await rooms.loadGameState(room.code);
         const state = restoreGameState(snapshot?.state);
         socket.emit('display:state', buildDisplayState(state));
@@ -831,7 +941,7 @@ function attachRoomGames(io, { sessions, rooms }) {
       } catch {
         acknowledge?.({ ok: false, message: 'Could not load that room.' });
       }
-    });
+    }
   });
 }
 

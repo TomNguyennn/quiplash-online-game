@@ -41,4 +41,3 @@ resources:
 
 env_variables:
   NODE_ENV: "production"
-  AI_URL: "https://quiplash-prompt-generator.openai.azure.com/"

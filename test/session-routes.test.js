@@ -9,7 +9,19 @@ async function fixture(context, rateLimiter) {
   const sessions = createSessionService({ secret: 'a'.repeat(32), store: {
     async create(value) { records.set(value.id, { ...value }); },
     async find(id) { return records.get(id); },
-    async revoke(id) { records.get(id).revoked = true; },
+    async recordRefresh(id, operationId, issuedAt) {
+      const session = records.get(id);
+      session.refreshOperations ||= {};
+      return session.refreshOperations[operationId] ||= issuedAt;
+    },
+    async revokeWithOperation(id, operationId) {
+      const session = records.get(id);
+      if (session.revoked && session.logoutOperationId !== operationId) {
+        throw Object.assign(new Error('Different logout key'), { statusCode: 409 });
+      }
+      session.revoked = true;
+      session.logoutOperationId = operationId;
+    },
   } });
   const app = express();
   const server = app.listen(0);
@@ -82,9 +94,20 @@ test('refresh and logout require idempotency keys', async context => {
   assert.equal((await fetch(origin + '/auth/logout', {
     method: 'POST', headers: authenticatedHeaders,
   })).status, 400);
-  assert.equal((await fetch(origin + '/auth/refresh', {
+  const refresh = await fetch(origin + '/auth/refresh', {
     method: 'POST', headers: { ...authenticatedHeaders, 'Idempotency-Key': 'refresh-operation-0001' },
-  })).status, 200);
+  });
+  assert.equal(refresh.status, 200);
+  const retry = await fetch(origin + '/auth/refresh', {
+    method: 'POST', headers: { ...authenticatedHeaders, 'Idempotency-Key': 'refresh-operation-0001' },
+  });
+  assert.equal(retry.headers.get('set-cookie'), refresh.headers.get('set-cookie'));
+  const logoutHeaders = { ...authenticatedHeaders, 'Idempotency-Key': 'logout-operation-0001' };
+  assert.equal((await fetch(origin + '/auth/logout', { method: 'POST', headers: logoutHeaders })).status, 200);
+  assert.equal((await fetch(origin + '/auth/logout', { method: 'POST', headers: logoutHeaders })).status, 200);
+  assert.equal((await fetch(origin + '/auth/logout', { method: 'POST', headers: {
+    ...authenticatedHeaders, 'Idempotency-Key': 'logout-operation-0002',
+  } })).status, 409);
 });
 
 test('login applies the shared per-IP limit before checking credentials', async context => {

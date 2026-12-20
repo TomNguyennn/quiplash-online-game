@@ -10,7 +10,19 @@ function fixture() {
   const store = {
     async create(session) { records.set(session.id, { ...session }); },
     async find(id) { return records.get(id); },
-    async revoke(id) { records.get(id).revoked = true; },
+    async recordRefresh(id, operationId, issuedAt) {
+      const session = records.get(id);
+      session.refreshOperations ||= {};
+      return session.refreshOperations[operationId] ||= issuedAt;
+    },
+    async revokeWithOperation(id, operationId) {
+      const session = records.get(id);
+      if (session.revoked && session.logoutOperationId !== operationId) {
+        throw Object.assign(new Error('Different logout key'), { statusCode: 409 });
+      }
+      session.revoked = true;
+      session.logoutOperationId = operationId;
+    },
   };
   return { service: createSessionService({ store, secret, now: () => time }), secret,
     advance(seconds) { time += seconds; } };
@@ -20,7 +32,7 @@ test('sessions retain stable identity and revocation invalidates an issued JWT',
   const { service } = fixture();
   const { token } = await service.create({ id: 'player-id', username: 'Alice' });
   assert.equal((await service.authenticate(token)).playerId, 'player-id');
-  await service.revoke(token);
+  await service.revoke(token, 'logout-session-key-001');
   await assert.rejects(service.authenticate(token), { statusCode: 401 });
 });
 
@@ -56,10 +68,22 @@ test('refresh does not extend the absolute session lifetime', async () => {
   const { service, advance } = fixture();
   let { token } = await service.create({ id: 'player-id', username: 'Alice' });
   for (let elapsed = 0; elapsed < 86400; elapsed += 600) {
-    ({ token } = await service.refresh(token));
+    ({ token } = await service.refresh(token, `refresh-session-key-${elapsed}`));
     advance(600);
   }
   await assert.rejects(service.authenticate(token), { statusCode: 401 });
+});
+
+test('refresh replays the issued token and logout replays only its own key', async () => {
+  const { service, advance } = fixture();
+  const { token } = await service.create({ id: 'player-id', username: 'Alice' });
+  const refreshed = await service.refresh(token, 'refresh-session-key-001');
+  advance(10);
+  assert.equal((await service.refresh(token, 'refresh-session-key-001')).token, refreshed.token);
+  await service.revoke(token, 'logout-session-key-001');
+  await service.revoke(token, 'logout-session-key-001');
+  await assert.rejects(service.revoke(token, 'logout-session-key-002'),
+    error => error.statusCode === 409);
 });
 
 test('tokens with another algorithm are rejected even with the right secret', async () => {
