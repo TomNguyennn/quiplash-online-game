@@ -4,8 +4,10 @@
 <link rel="stylesheet" href="/static/display.css">
 <main id="display" class="game-shell display-shell" data-join-url="<%= joinUrl %>">
   <header class="game-header"><h1>Quiplash by Tom</h1><p>Join at: <a :href="joinUrl">{{joinUrl}}</a></p></header>
+  <form v-if="!game" class="card" @submit.prevent="joinRoom"><label>Room code<input v-model.trim="roomCode" minlength="6" maxlength="6" required></label><button class="button primary" :disabled="joining">{{joining ? 'Joining…' : 'Show this room'}}</button><p v-if="message" role="alert">{{message}}</p></form>
   <p v-if="!connected" role="status">{{game ? 'Reconnecting—display may be out of date' : 'Connecting to game…'}}</p>
   <template v-if="game">
+    <p class="eyebrow">Room {{roomCode}}</p>
     <section v-if="game.phase === 'lobby'" class="card">
       <h2>Waiting for players</h2><p>{{game.players.length}} players · {{game.audienceCount}} audience members</p>
       <p v-for="player in game.players" :key="player.username">{{player.username}} <span v-if="player.username === game.admin">· Host</span> <span v-if="!player.connected">· Disconnected</span></p>

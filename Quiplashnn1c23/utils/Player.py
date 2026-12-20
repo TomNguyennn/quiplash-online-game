@@ -11,6 +11,8 @@ class Player(BaseModel):
 
     id: str
     username: str = Field(min_length=5, max_length=12)
+    normalized_username: str | None = None
     password_hash: str = Field(repr=False)
     games_played: int = Field(default=0, ge=0)
     total_score: int = Field(default=0, ge=0)
+    registration_operation_id: str | None = None

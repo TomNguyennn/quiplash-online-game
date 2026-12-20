@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import azure.functions as func
+from async_test_helpers import run_async
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -44,12 +45,15 @@ class LoginPlayerTests(unittest.TestCase):
     def body(self, response):
         return json.loads(response.get_body())
 
+    def login_player(self, request):
+        return run_async(function_app.login_player(request))
+
     def test_logs_in_with_case_insensitive_username(self):
         self.container.query_items.return_value = iter(({
             "id": "player-id", "username": "Luisx", "password_hash": hash_password("pythonrulz")
         },))
 
-        response = function_app.login_player(self.request())
+        response = self.login_player(self.request())
 
         self.assertEqual(200, response.status_code)
         self.assertEqual({"result": True, "msg": "OK", "player": {
@@ -62,7 +66,7 @@ class LoginPlayerTests(unittest.TestCase):
     def test_rejects_incorrect_credentials(self):
         self.container.query_items.return_value = iter(())
 
-        response = function_app.login_player(self.request(password="wrongpass"))
+        response = self.login_player(self.request(password="wrongpass"))
 
         self.assertEqual(200, response.status_code)
         self.assertEqual(

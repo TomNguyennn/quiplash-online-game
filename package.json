@@ -11,8 +11,9 @@
     "players:open": "node scripts/open-players.cjs",
     "start": "node app.js",
     "start:container": "node app.js",
+    "deploy:preflight": "node scripts/deployment-preflight.cjs",
     "test": "node --test",
-    "gdeploy": "gcloud app deploy app.yaml --project=comp3207-quiplash-516020",
+    "gdeploy": "npm run deploy:preflight && gcloud app deploy app.yaml --project=comp3207-quiplash-516020",
     "hdeploy": "git push heroku master"
   },
   "author": "Oli Bills",

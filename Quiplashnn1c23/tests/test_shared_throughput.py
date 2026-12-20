@@ -32,10 +32,18 @@ class SharedThroughputTests(unittest.TestCase):
         restore_database(client, "quiplash", {"containers": [{
             "definition": {"id": "player", "partitionKey": {"paths": ["/id"]}},
             "items": [{"id": "alice"}],
+        }, {
+            "definition": {"id": "prompt", "partitionKey": {"paths": ["/username"]}},
+            "items": [{"id": "alice"}],
         }]})
         client.create_database.assert_called_once_with(id="quiplash", offer_throughput=1000)
         for call in database.create_container.call_args_list:
             self.assertNotIn("offer_throughput", call.kwargs)
+        prompt_definition = next(
+            call.kwargs for call in database.create_container.call_args_list
+            if call.kwargs["id"] == "prompt"
+        )
+        self.assertEqual(-1, prompt_definition["default_ttl"])
         self.assertEqual("sessions", database.create_container.call_args.kwargs["id"])
 
     def test_existing_database_error_does_not_modify_or_delete_data(self):

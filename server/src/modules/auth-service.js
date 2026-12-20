@@ -2,8 +2,8 @@
 
 const apiRequest = require('../../shared/api-client');
 
-async function request(route, credentials) {
-    const { response, data } = await apiRequest(`player/${route}`, 'POST', credentials);
+async function request(route, credentials, additionalHeaders = {}) {
+    const { response, data } = await apiRequest(`player/${route}`, 'POST', credentials, additionalHeaders);
     if (typeof data.result !== 'boolean' || typeof data.msg !== 'string') {
         return { ok: false, statusCode: response.status, message: 'Invalid authentication response' };
     }
@@ -12,7 +12,8 @@ async function request(route, credentials) {
 }
 
 module.exports = {
-    register: (credentials) => request('register', credentials),
+    register: (credentials, idempotencyKey) => request('register', credentials,
+        { 'Idempotency-Key': idempotencyKey }),
     login: (credentials) => request('login', credentials),
 };
 

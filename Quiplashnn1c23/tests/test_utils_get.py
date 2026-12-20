@@ -5,6 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from async_test_helpers import run_async
 
 import azure.functions as func
 
@@ -40,6 +41,9 @@ class GetPromptTests(unittest.TestCase):
     def body(self, response):
         return json.loads(response.get_body())
 
+    def get_prompts(self, request):
+        return run_async(function_app.get_prompts(request))
+
     def test_returns_prompts_matching_any_tag_case_insensitively(self):
         coding_prompt = {
             "id": "one",
@@ -58,7 +62,7 @@ class GetPromptTests(unittest.TestCase):
             other_prompt,
         ))
 
-        response = function_app.get_prompts(self.request({
+        response = self.get_prompts(self.request({
             "players": ["LUISX", "missing"],
             "tag_list": ["coding"],
         }))
@@ -76,7 +80,7 @@ class GetPromptTests(unittest.TestCase):
             "tags": ["Other"],
         },))
 
-        response = function_app.get_prompts(self.request({
+        response = self.get_prompts(self.request({
             "players": ["Luisx"],
             "tag_list": ["Coding"],
         }))
@@ -84,7 +88,7 @@ class GetPromptTests(unittest.TestCase):
         self.assertEqual([], self.body(response))
 
     def test_empty_filters_return_empty_without_querying(self):
-        response = function_app.get_prompts(self.request({
+        response = self.get_prompts(self.request({
             "players": [],
             "tag_list": ["Coding"],
         }))
@@ -93,7 +97,7 @@ class GetPromptTests(unittest.TestCase):
         self.prompt_container.query_items.assert_not_called()
 
     def test_rejects_invalid_request(self):
-        response = function_app.get_prompts(self.request({
+        response = self.get_prompts(self.request({
             "players": "Luisx",
             "tag_list": ["Coding"],
         }))

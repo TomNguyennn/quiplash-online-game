@@ -26,7 +26,7 @@ class PromptCreateInput(BaseModel):
 
 
 class PromptModerateInput(BaseModel):
-    prompt_ids: list[str] = Field(alias="prompt-ids")
+    prompt_ids: list[str] = Field(alias="prompt-ids", max_length=100)
 
 
 class PromptDeleteInput(BaseModel):

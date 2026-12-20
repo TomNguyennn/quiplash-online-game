@@ -5,6 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
+from async_test_helpers import run_async
 
 import azure.functions as func
 
@@ -43,13 +44,16 @@ class DeletePromptTests(unittest.TestCase):
     def body(self, response):
         return json.loads(response.get_body())
 
+    def delete_prompts(self, request):
+        return run_async(function_app.delete_prompts(request))
+
     def test_deletes_all_prompts_for_case_insensitive_username(self):
         self.prompt_container.query_items.return_value = iter((
             {"id": "one", "username": "Luisx"},
             {"id": "two", "username": "Luisx"},
         ))
 
-        response = function_app.delete_prompts(self.request({"username": "LUISX"}))
+        response = self.delete_prompts(self.request({"username": "LUISX"}))
 
         self.assertEqual(200, response.status_code)
         self.assertEqual(
@@ -64,7 +68,7 @@ class DeletePromptTests(unittest.TestCase):
     def test_returns_zero_when_player_has_no_prompts(self):
         self.prompt_container.query_items.return_value = iter(())
 
-        response = function_app.delete_prompts(self.request({"username": "Luisx"}))
+        response = self.delete_prompts(self.request({"username": "Luisx"}))
 
         self.assertEqual(
             {"result": True, "msg": "0 prompts deleted"},
@@ -74,7 +78,7 @@ class DeletePromptTests(unittest.TestCase):
     def test_rejects_missing_player(self):
         self.player_container.query_items.return_value = iter(())
 
-        response = function_app.delete_prompts(self.request({"username": "missing"}))
+        response = self.delete_prompts(self.request({"username": "missing"}))
 
         self.assertEqual(404, response.status_code)
         self.assertEqual(
@@ -84,7 +88,7 @@ class DeletePromptTests(unittest.TestCase):
         self.prompt_container.delete_item.assert_not_called()
 
     def test_rejects_invalid_request(self):
-        response = function_app.delete_prompts(self.request({}))
+        response = self.delete_prompts(self.request({}))
 
         self.assertEqual(400, response.status_code)
         self.assertEqual(

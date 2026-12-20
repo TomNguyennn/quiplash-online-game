@@ -1,6 +1,6 @@
 # Move quiplash to shared throughput
 
-Target: database `quiplash` with manual shared throughput of 1,000 RU/s. Keep `player` and `prompt` with their existing partition keys and policies; add `sessions` partitioned by `/id`, with TTL enabled. Containers receive no dedicated throughput allocation.
+Target: database `quiplash` with manual shared throughput of 1,000 RU/s. Keep the `player` and `prompt` partition keys; set the prompt container default TTL to `-1` so 24-hour per-item operation markers expire while prompt documents without an item TTL remain non-expiring. Add `sessions` partitioned by `/id`, with TTL enabled. Containers receive no dedicated throughput allocation.
 
 ## Status and constraints
 
@@ -29,7 +29,7 @@ Free-tier eligibility has not been verified: Azure CLI is not signed in. Shared 
    .venv/Scripts/python.exe migrations/shared_throughput.py restore --database quiplash --backup .migration-backups/quiplash-before-shared.json --writes-paused
    ```
 
-   Restore creates a new database with 1,000 RU/s, recreates container definitions without dedicated offers, copies documents, compares full document fingerprints, and creates sessions if absent. Existing database names are rejected rather than overwritten. Cosmos-managed metadata is regenerated; application IDs and fields are preserved.
+   Restore creates a new database with 1,000 RU/s, recreates container definitions without dedicated offers, sets `prompt.defaultTtl` to `-1`, copies documents, compares full document fingerprints, and creates sessions if absent. Existing database names are rejected rather than overwritten. Cosmos-managed metadata is regenerated; application IDs and fields are preserved. Prompt records have no item TTL, so they remain non-expiring; only operation markers set a one-day TTL.
 
 5. Verify in Azure that the database owns the 1,000 RU/s offer and the containers share it. Confirm player/prompt counts, login, prompt reads, and session creation. Deploy the updated Function identity response as required by the session integration. Resume writers only after all checks pass.
 

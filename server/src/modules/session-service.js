@@ -39,16 +39,25 @@ function createSessionService({ store, secret, now = () => Math.floor(Date.now()
   }
 
   return {
-    async create(player) {
+    async create(player, operationId) {
       if (typeof player?.id !== 'string' || !player.id || typeof player.username !== 'string') {
         throw new Error('The authentication backend must return a stable player identity');
       }
       const session = {
-        id: randomUUID(), playerId: player.id, username: player.username,
+        id: operationId || randomUUID(), playerId: player.id, username: player.username,
         expiresAt: now() + SESSION_SECONDS, ttl: SESSION_SECONDS,
       };
-      await store.create(session);
-      return { session, token: issue(session) };
+      try {
+        await store.create(session);
+        return { session, token: issue(session) };
+      } catch (error) {
+        if (error.code !== 409 || !operationId) throw error;
+        const existing = await store.find(operationId);
+        if (!existing || existing.playerId !== player.id || existing.revoked || existing.expiresAt <= now()) {
+          throw Object.assign(new Error('Login operation has expired; retry with a new key.'), { statusCode: 409 });
+        }
+        return { session: existing, token: issue(existing) };
+      }
     },
     authenticate,
     async refresh(token) {
@@ -59,11 +68,11 @@ function createSessionService({ store, secret, now = () => Math.floor(Date.now()
       const session = await authenticate(token);
       await store.revoke(session.id);
     },
-    async reserveRoomCreation(sessionId) {
-      return store.reserveRoomCreation(sessionId);
+    async reserveRoomCreation(sessionId, operationId) {
+      return store.reserveRoomCreation(sessionId, operationId);
     },
-    async setCreatedRoom(sessionId, code) {
-      return store.setCreatedRoom(sessionId, code);
+    async setCreatedRoom(sessionId, operationId, code) {
+      return store.setCreatedRoom(sessionId, operationId, code);
     },
   };
 }

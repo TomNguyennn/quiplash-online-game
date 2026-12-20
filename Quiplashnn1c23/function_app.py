@@ -1,18 +1,29 @@
-import azure.functions as func
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+import hashlib
+import inspect
 import json
 import logging
-import requests
-from typing import cast
-from azure.functions import HttpRequest, HttpResponse
-import uuid
-
 import os
-from azure.cosmos import CosmosClient
-from azure.cosmos.exceptions import CosmosHttpResponseError, CosmosResourceNotFoundError
+import secrets
+import time
+import uuid
+from pathlib import Path
+from typing import cast
+
+import azure.functions as func
+import httpx
+from azure.core import MatchConditions
+from azure.functions import HttpRequest, HttpResponse
+from azure.cosmos.aio import CosmosClient
+from azure.cosmos.exceptions import CosmosHttpResponseError, CosmosResourceExistsError, CosmosResourceNotFoundError
+from dotenv import load_dotenv
 from pydantic import ValidationError
 
 from utils.Player import Player, RegistrationInput
 from utils.passwords import hash_password, verify_login
+from utils.service_identity import verify_service_identity
 from utils.Prompt import (
     Prompt,
     PromptCreateInput,
@@ -23,11 +34,39 @@ from utils.Prompt import (
 )
 
 SUPPORTED_LANGUAGES = ("en", "cy", "es", "ta", "zh-Hans", "ar")
+MAX_DATABASE_WORKERS = 8
+HTTP_TIMEOUT_SECONDS = 15
+PROMPT_OPERATION_LEASE_SECONDS = 60
+MODERATION_OPERATION_PARTITION = "__moderation_operations__"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(PROJECT_ROOT / ".env", override=False)
 
-quiplash_db = CosmosClient.from_connection_string(os.environ["AzureCosmosDBConnectionString"])
-quiplash_db_proxy = quiplash_db.get_database_client(os.environ["DatabaseName"])
-player_container = quiplash_db_proxy.get_container_client(os.environ["PlayerContainerName"])
-prompt_container = quiplash_db_proxy.get_container_client(os.environ["PromptContainerName"])
+
+def required_setting(*names):
+    for name in names:
+        value = os.environ.get(name)
+        if value:
+            return value
+    raise RuntimeError(f"Missing required setting: {' or '.join(names)}")
+
+quiplash_db = CosmosClient.from_connection_string(required_setting(
+    "AzureCosmosDBConnectionString", "AZURE_COSMOS_DB_CONNECTION_STRING"
+))
+quiplash_db_proxy = quiplash_db.get_database_client(required_setting(
+    "DatabaseName", "DATABASE_NAME"
+))
+player_container = quiplash_db_proxy.get_container_client(required_setting(
+    "PlayerContainerName", "PLAYER_CONTAINER_NAME"
+))
+prompt_container = quiplash_db_proxy.get_container_client(required_setting(
+    "PromptContainerName", "PROMPT_CONTAINER_NAME"
+))
+DATABASE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=MAX_DATABASE_WORKERS,
+    thread_name_prefix="cosmos",
+)
+COSMOS_CLIENT_READY = False
+COSMOS_CLIENT_LOCK = asyncio.Lock()
 
 app = func.FunctionApp()
 
@@ -44,18 +83,55 @@ def response(result: bool, msg: str, status_code: int = 200) -> HttpResponse:
     return json_response({"result": result, "msg": msg}, status_code)
 
 
-def post_json(url: str, body, headers: dict):
-    service_response = requests.post(
-        url,
-        headers=headers,
-        json=body,
-        timeout=15
+async def database_call(callback, *args, **kwargs):
+    if inspect.iscoroutinefunction(callback):
+        await ensure_cosmos_client()
+        return await callback(*args, **kwargs)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        DATABASE_EXECUTOR,
+        partial(callback, *args, **kwargs),
     )
-    service_response.raise_for_status()
-    return service_response.json()
 
 
-def translate_prompt(text: str):
+async def query_first_async(container, **query):
+    query.pop("enable_cross_partition_query", None)
+    results = container.query_items(**query)
+    if hasattr(results, "__aiter__"):
+        await ensure_cosmos_client()
+        async for result in results:
+            return result
+        return None
+    return next(iter(results), None)
+
+
+async def query_all_async(container, **query):
+    query.pop("enable_cross_partition_query", None)
+    results = container.query_items(**query)
+    if hasattr(results, "__aiter__"):
+        await ensure_cosmos_client()
+        return [result async for result in results]
+    return list(results)
+
+
+async def ensure_cosmos_client():
+    global COSMOS_CLIENT_READY
+    if COSMOS_CLIENT_READY:
+        return
+    async with COSMOS_CLIENT_LOCK:
+        if not COSMOS_CLIENT_READY:
+            await quiplash_db.__aenter__()
+            COSMOS_CLIENT_READY = True
+
+
+async def post_json(url: str, body, headers: dict):
+    async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+        service_response = await client.post(url, headers=headers, json=body)
+        service_response.raise_for_status()
+        return service_response.json()
+
+
+async def translate_prompt(text: str):
     endpoint = os.environ["TranslationEndpoint"].rstrip("/")
     if not endpoint.endswith("/translate"):
         if "api.cognitive.microsofttranslator.com" in endpoint:
@@ -70,7 +146,7 @@ def translate_prompt(text: str):
     }
     headers["Ocp-Apim-Subscription-Region"] = os.environ["TranslationLocation"]
 
-    result = post_json(
+    result = (await post_json(
         f"{endpoint}?api-version=2026-06-06",
         {
             "inputs": [{
@@ -82,13 +158,13 @@ def translate_prompt(text: str):
             }]
         },
         headers
-    )["value"][0]
+    ))["value"][0]
     return result["detectedLanguage"], result["translations"]
 
 
-def moderate_text(text: str):
+async def moderate_text(text: str):
     endpoint = os.environ["ContentSafetyEndpoint"].rstrip("/")
-    return post_json(
+    return await post_json(
         f"{endpoint}/contentsafety/text:analyze?api-version=2024-09-01",
         {
             "text": text,
@@ -99,8 +175,324 @@ def moderate_text(text: str):
     )
 
 
-@app.route("player/register", methods=["post"])
-def register_player(req: HttpRequest) -> HttpResponse:
+def player_partition_key(player_id: str, username: str) -> str:
+    partition_path = os.environ.get("PlayerPartitionKeyPath", "/id")
+    if partition_path == "/id":
+        return player_id
+    if partition_path == "/normalized_username":
+        return username.casefold()
+    raise ValueError("PlayerPartitionKeyPath must be /id or /normalized_username")
+
+
+def prompt_operation_id(username: str, idempotency_key: str) -> str:
+    return str(uuid.uuid5(
+        uuid.NAMESPACE_URL,
+        f"quiplash:prompt:{username.casefold()}:{idempotency_key}"
+    ))
+
+
+def prompt_request_fingerprint(username: str, prompt_input: PromptCreateInput) -> str:
+    request = {
+        "username": username.casefold(),
+        "text": prompt_input.text,
+        "tags": prompt_input.tags,
+    }
+    encoded_request = json.dumps(request, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded_request).hexdigest()
+
+
+def prompt_operation_response(operation_id: str, status: str, message: str = "OK") -> HttpResponse:
+    status_code = 202 if status == "pending" else 200
+    return json_response({
+        "result": status != "failed",
+        "msg": message,
+        "operationId": operation_id,
+        "status": status,
+    }, status_code)
+
+
+async def acquire_prompt_operation(username: str, operation_id: str, request_fingerprint: str):
+    for _ in range(8):
+        try:
+            existing = await database_call(
+                prompt_container.read_item, item=operation_id, partition_key=username
+            )
+        except CosmosResourceNotFoundError:
+            existing = None
+        if existing is None:
+            lease_token = secrets.token_urlsafe(24)
+            operation = {
+                "id": operation_id,
+                "username": username,
+                "operation_type": "prompt_create",
+                "operation_status": "processing",
+                "idempotency_fingerprint": request_fingerprint,
+                "lease_token": lease_token,
+                "lease_expires_at": int(time.time()) + PROMPT_OPERATION_LEASE_SECONDS,
+                "ttl": 24 * 60 * 60,
+            }
+            try:
+                await database_call(prompt_container.create_item, operation)
+                return {"status": "claimed", "lease_token": lease_token}
+            except CosmosResourceExistsError:
+                continue
+
+        if existing.get("idempotency_fingerprint") != request_fingerprint:
+            return {"status": "conflict"}
+        if existing.get("operation_status") == "completed" or (
+            "texts" in existing and "tags" in existing
+        ):
+            return {"status": "completed"}
+        now = int(time.time())
+        if (
+            existing.get("operation_status") == "processing"
+            and existing.get("lease_expires_at", 0) > now
+        ):
+            return {"status": "pending"}
+
+        lease_token = secrets.token_urlsafe(24)
+        operation = {
+            **{key: value for key, value in existing.items() if not key.startswith("_")},
+            "operation_status": "processing",
+            "lease_token": lease_token,
+            "lease_expires_at": now + PROMPT_OPERATION_LEASE_SECONDS,
+        }
+        try:
+            await database_call(
+                prompt_container.replace_item,
+                item=operation_id,
+                body=operation,
+                etag=existing.get("_etag"),
+                match_condition=MatchConditions.IfNotModified,
+            )
+            return {"status": "claimed", "lease_token": lease_token}
+        except CosmosHttpResponseError as error:
+            if error.status_code not in (409, 412):
+                raise
+    raise CosmosHttpResponseError(message="Prompt operation changed repeatedly.", status_code=409)
+
+
+async def finish_prompt_operation(username: str, operation_id: str, lease_token: str, prompt_document: dict):
+    try:
+        operation = await database_call(
+            prompt_container.read_item, item=operation_id, partition_key=username
+        )
+    except CosmosResourceNotFoundError:
+        return False
+    if operation.get("lease_token") != lease_token or operation.get("lease_expires_at", 0) <= int(time.time()):
+        return False
+
+    completed_prompt = {
+        **prompt_document,
+        "idempotency_fingerprint": operation["idempotency_fingerprint"],
+        "operation_status": "completed",
+    }
+    await database_call(
+        prompt_container.replace_item,
+        item=operation_id,
+        body=completed_prompt,
+        etag=operation.get("_etag"),
+        match_condition=MatchConditions.IfNotModified,
+    )
+    return True
+
+
+async def fail_prompt_operation(username: str, operation_id: str, lease_token: str, message: str):
+    try:
+        operation = await database_call(
+            prompt_container.read_item, item=operation_id, partition_key=username
+        )
+    except CosmosResourceNotFoundError:
+        return
+    if operation.get("lease_token") != lease_token:
+        return
+    failed_operation = {
+        key: value for key, value in operation.items() if not key.startswith("_")
+    }
+    failed_operation.update({
+        "operation_status": "failed",
+        "operation_message": message,
+        "lease_expires_at": 0,
+    })
+    await database_call(
+        prompt_container.replace_item,
+        item=operation_id,
+        body=failed_operation,
+        etag=operation.get("_etag"),
+        match_condition=MatchConditions.IfNotModified,
+    )
+
+
+def moderation_operation_id(idempotency_key: str) -> str:
+    return hashlib.sha256(f"quiplash:moderation:{idempotency_key}".encode("utf-8")).hexdigest()
+
+
+def moderation_request_fingerprint(prompt_ids: list[str]) -> str:
+    encoded_request = json.dumps(prompt_ids, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded_request).hexdigest()
+
+
+async def acquire_moderation_operation(
+    operation_id: str,
+    request_fingerprint: str,
+    allow_create: bool = True,
+):
+    for _ in range(8):
+        try:
+            existing = await database_call(
+                prompt_container.read_item,
+                item=operation_id,
+                partition_key=MODERATION_OPERATION_PARTITION,
+            )
+        except CosmosResourceNotFoundError:
+            existing = None
+        if existing is None:
+            if not allow_create:
+                return {"status": "not_found"}
+            lease_token = secrets.token_urlsafe(24)
+            operation = {
+                "id": operation_id,
+                "username": MODERATION_OPERATION_PARTITION,
+                "operation_type": "prompt_moderation",
+                "operation_status": "processing",
+                "idempotency_fingerprint": request_fingerprint,
+                "lease_token": lease_token,
+                "lease_expires_at": int(time.time()) + PROMPT_OPERATION_LEASE_SECONDS,
+                "ttl": 24 * 60 * 60,
+            }
+            try:
+                await database_call(prompt_container.create_item, operation)
+                return {"status": "claimed", "lease_token": lease_token}
+            except CosmosResourceExistsError:
+                continue
+
+        if existing.get("idempotency_fingerprint") != request_fingerprint:
+            return {"status": "conflict"}
+        if existing.get("operation_status") == "completed":
+            return {"status": "completed", "results": existing.get("operation_results", [])}
+        now = int(time.time())
+        if existing.get("operation_status") == "processing" and existing.get("lease_expires_at", 0) > now:
+            return {"status": "pending"}
+
+        lease_token = secrets.token_urlsafe(24)
+        operation = {
+            **{key: value for key, value in existing.items() if not key.startswith("_")},
+            "operation_status": "processing",
+            "lease_token": lease_token,
+            "lease_expires_at": now + PROMPT_OPERATION_LEASE_SECONDS,
+        }
+        try:
+            await database_call(
+                prompt_container.replace_item,
+                item=operation_id,
+                body=operation,
+                etag=existing.get("_etag"),
+                match_condition=MatchConditions.IfNotModified,
+            )
+            return {"status": "claimed", "lease_token": lease_token}
+        except CosmosHttpResponseError as error:
+            if error.status_code not in (409, 412):
+                raise
+    raise CosmosHttpResponseError(message="Moderation operation changed repeatedly.", status_code=409)
+
+
+async def renew_moderation_operation(operation_id: str, lease_token: str) -> bool:
+    try:
+        operation = await database_call(
+            prompt_container.read_item,
+            item=operation_id,
+            partition_key=MODERATION_OPERATION_PARTITION,
+        )
+    except CosmosResourceNotFoundError:
+        return False
+    if operation.get("lease_token") != lease_token or operation.get("lease_expires_at", 0) <= int(time.time()):
+        return False
+    renewed = {
+        key: value for key, value in operation.items() if not key.startswith("_")
+    }
+    renewed["lease_expires_at"] = int(time.time()) + PROMPT_OPERATION_LEASE_SECONDS
+    try:
+        await database_call(
+            prompt_container.replace_item,
+            item=operation_id,
+            body=renewed,
+            etag=operation.get("_etag"),
+            match_condition=MatchConditions.IfNotModified,
+        )
+        return True
+    except CosmosHttpResponseError as error:
+        if error.status_code in (409, 412):
+            return False
+        raise
+
+
+async def finish_moderation_operation(operation_id: str, lease_token: str, results: list[dict]) -> bool:
+    try:
+        operation = await database_call(
+            prompt_container.read_item,
+            item=operation_id,
+            partition_key=MODERATION_OPERATION_PARTITION,
+        )
+    except CosmosResourceNotFoundError:
+        return False
+    if operation.get("lease_token") != lease_token or operation.get("lease_expires_at", 0) <= int(time.time()):
+        return False
+    completed = {
+        key: value for key, value in operation.items() if not key.startswith("_")
+    }
+    completed.update({
+        "operation_status": "completed",
+        "operation_results": results,
+        "lease_expires_at": 0,
+    })
+    await database_call(
+        prompt_container.replace_item,
+        item=operation_id,
+        body=completed,
+        etag=operation.get("_etag"),
+        match_condition=MatchConditions.IfNotModified,
+    )
+    return True
+
+
+async def perform_moderation(prompt_ids: list[str], operation_id: str, lease_token: str):
+    results = []
+    for prompt_id in prompt_ids:
+        if not await renew_moderation_operation(operation_id, lease_token):
+            return None
+        prompt = await query_first_async(
+            prompt_container,
+            query=(
+                "SELECT TOP 1 c.id, c.texts FROM c WHERE c.id = @id "
+                "AND IS_DEFINED(c.texts)"
+            ),
+            parameters=[{"name": "@id", "value": prompt_id}],
+            enable_cross_partition_query=True,
+        )
+        if prompt is None:
+            continue
+        english_text = next(
+            text["text"] for text in prompt["texts"] if text["language"] == "en"
+        )
+        analysis = (await moderate_text(english_text))["categoriesAnalysis"]
+        average_severity = sum(category["severity"] for category in analysis) / 4
+        results.append({
+            "prompt-id": prompt["id"],
+            "outcome": average_severity > 2,
+            "average_severity": average_severity,
+        })
+    if not await finish_moderation_operation(operation_id, lease_token, results):
+        return None
+    return results
+
+
+@app.route("player/register", methods=["post"], auth_level=func.AuthLevel.FUNCTION)
+async def register_player(req: HttpRequest) -> HttpResponse:
+    idempotency_key = req.headers.get("Idempotency-Key", "")
+    if not 16 <= len(idempotency_key) <= 128 or not all(
+        character.isalnum() or character in "_-" for character in idempotency_key
+    ):
+        return response(False, "A valid Idempotency-Key is required.", 400)
     try:
         data = req.get_json()
     except ValueError:
@@ -130,30 +522,54 @@ def register_player(req: HttpRequest) -> HttpResponse:
         return response(False, "Invalid request", 400)
 
     try:
-        # shortcut: query-then-create can race, use an atomic username key if concurrent registration is required.
-        existing_player = next(iter(player_container.query_items(
-            query="SELECT TOP 1 VALUE c.id FROM c WHERE LOWER(c.username) = @username",
+        existing_player = await query_first_async(player_container,
+            query="SELECT TOP 1 c.id, c.username, c.password_hash, c.registration_operation_id FROM c WHERE LOWER(c.username) = @username",
             parameters=[
                 {"name": "@username", "value": registration.username.lower()}
             ],
             enable_cross_partition_query=True
-        )), None)
+        )
+        registration_operation_id = hashlib.sha256(
+            f"{registration.username.casefold()}:{idempotency_key}".encode("utf-8")
+        ).hexdigest()
         if existing_player is not None:
+            if existing_player.get("registration_operation_id") == registration_operation_id:
+                if await database_call(verify_login, registration.password, existing_player):
+                    return response(True, "OK")
+                return response(False, "Idempotency key was already used for different input.", 409)
             return response(False, "Username already exists.")
 
         player = Player(
-            id=str(uuid.uuid4()), username=registration.username,
-            password_hash=hash_password(registration.password),
+            id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"quiplash:player:{registration.username.casefold()}")),
+            normalized_username=registration.username.casefold(),
+            password_hash=await database_call(hash_password, registration.password),
+            username=registration.username,
+            registration_operation_id=registration_operation_id,
         )
-        player_container.create_item(player.model_dump())
+        await database_call(player_container.create_item, player.model_dump())
+    except CosmosResourceExistsError:
+        try:
+            existing_player = await database_call(
+                player_container.read_item,
+                item=player.id,
+                partition_key=player_partition_key(player.id, registration.username),
+            )
+        except CosmosResourceNotFoundError:
+            logging.exception("Registration ID collision could not be read")
+            return response(False, "Server error", 500)
+        if existing_player.get("registration_operation_id") != registration_operation_id:
+            return response(False, "Username already exists.")
+        if await database_call(verify_login, registration.password, existing_player):
+            return response(True, "OK")
+        return response(False, "Idempotency key was already used for different input.", 409)
     except CosmosHttpResponseError:
         logging.exception("Cosmos DB error while registering player")
         return response(False, "Server error", 500)
 
     return response(True, "OK")
 
-@app.route("player/login", methods=["post"])
-def login_player(req: HttpRequest) -> HttpResponse:
+@app.route("player/login", methods=["post"], auth_level=func.AuthLevel.FUNCTION)
+async def login_player(req: HttpRequest) -> HttpResponse:
     try:
         data = req.get_json()
     except ValueError:
@@ -167,26 +583,31 @@ def login_player(req: HttpRequest) -> HttpResponse:
         return response(False, "Invalid request", 400)
 
     try:
-        player = next(iter(player_container.query_items(
+        player = await query_first_async(player_container,
             query="SELECT TOP 1 c.id, c.username, c.password_hash FROM c WHERE LOWER(c.username) = @username",
             parameters=[
                 {"name": "@username", "value": data["username"].lower()}
             ],
             enable_cross_partition_query=True
-        )), None)
+        )
     except CosmosHttpResponseError:
         logging.exception("Cosmos DB error while logging in player")
         return response(False, "Server error", 500)
 
-    if not verify_login(data["password"], player):
+    if not await database_call(verify_login, data["password"], player):
         return response(False, "Username or password incorrect.")
 
     return json_response({"result": True, "msg": "OK", "player": {
         "id": player["id"], "username": player["username"],
     }})
 
-@app.route("player/update", methods=["put"])
-def update_player(req: HttpRequest) -> HttpResponse:
+@app.route("player/update", methods=["put"], auth_level=func.AuthLevel.FUNCTION)
+async def update_player(req: HttpRequest) -> HttpResponse:
+    idempotency_key = req.headers.get("Idempotency-Key", "")
+    if not 16 <= len(idempotency_key) <= 128 or not all(
+        character.isalnum() or character in "_-" for character in idempotency_key
+    ):
+        return response(False, "A valid Idempotency-Key is required.", 400)
     try:
         data = req.get_json()
     except ValueError:
@@ -200,36 +621,68 @@ def update_player(req: HttpRequest) -> HttpResponse:
     ):
         return response(False, "Invalid request", 400)
 
+    service_username = verify_service_identity(req, data["username"])
+    if service_username is None:
+        return response(False, "Service identity is invalid.", 401)
+
     if data["add_to_games_played"] < 0 or data["add_to_score"] < 0:
         return response(False, "Invalid scores.")
 
     try:
-        player_id = cast(str | None, next(iter(player_container.query_items(
-            query="SELECT TOP 1 VALUE c.id FROM c WHERE LOWER(c.username) = @username",
-            parameters=[
-                {"name": "@username", "value": data["username"].lower()}
-            ],
+        player = await query_first_async(player_container,
+            query="SELECT TOP 1 c.id, c.username FROM c WHERE LOWER(c.username) = @username",
+            parameters=[{"name": "@username", "value": service_username.lower()}],
             enable_cross_partition_query=True
-        )), None))
-        if player_id is None:
-            return response(False, "Player does not exist.")
-
-        player_container.patch_item(
-            item=player_id,
-            partition_key=player_id,
-            patch_operations=[
-                {
-                    "op": "incr",
-                    "path": "/games_played",
-                    "value": data["add_to_games_played"]
-                },
-                {
-                    "op": "incr",
-                    "path": "/total_score",
-                    "value": data["add_to_score"]
-                }
-            ]
         )
+        if player is None:
+            return response(False, "Player does not exist.")
+        player_id = cast(str, player["id"])
+        partition_key = player_partition_key(player_id, player["username"])
+
+        request_fingerprint = hashlib.sha256(json.dumps({
+            "username": service_username.casefold(),
+            "add_to_games_played": data["add_to_games_played"],
+            "add_to_score": data["add_to_score"],
+        }, sort_keys=True).encode("utf-8")).hexdigest()
+        for attempt in range(8):
+            current_player = await database_call(
+                player_container.read_item, item=player_id, partition_key=partition_key
+            )
+            score_awards = current_player.get("score_awards", {})
+            prior_fingerprint = score_awards.get(idempotency_key)
+            if prior_fingerprint is not None:
+                if prior_fingerprint != request_fingerprint:
+                    return response(False, "Idempotency key was already used for different input.", 409)
+                return response(True, "OK")
+
+            updated_player = {
+                name: value for name, value in current_player.items()
+                if not name.startswith("_")
+            }
+            updated_player["games_played"] = current_player.get("games_played", 0) + data["add_to_games_played"]
+            updated_player["total_score"] = current_player.get("total_score", 0) + data["add_to_score"]
+            updated_player["score_awards"] = {**score_awards, idempotency_key: request_fingerprint}
+            try:
+                await database_call(
+                    player_container.replace_item,
+                    item=player_id,
+                    body=updated_player,
+                    etag=current_player["_etag"],
+                    match_condition=MatchConditions.IfNotModified,
+                )
+                break
+            except CosmosHttpResponseError as error:
+                if error.status_code not in (409, 412):
+                    raise
+                logging.info(
+                    "Score persistence conflict; retrying with the latest player ETag "
+                    "(attempt %s)", attempt + 1,
+                )
+                if attempt == 7:
+                    logging.warning("Score persistence stopped after repeated ETag conflicts")
+                    return response(False, "Score update conflicted; retry with the same key.", 409)
+        else:
+            return response(False, "Score update conflicted; retry with the same key.", 409)
     except CosmosResourceNotFoundError:
         return response(False, "Player does not exist.")
     except CosmosHttpResponseError:
@@ -239,8 +692,13 @@ def update_player(req: HttpRequest) -> HttpResponse:
     return response(True, "OK")
 
 
-@app.route("prompt/create", methods=["post"])
-def create_prompt(req: HttpRequest) -> HttpResponse:
+@app.route("prompt/create", methods=["post"], auth_level=func.AuthLevel.FUNCTION)
+async def create_prompt(req: HttpRequest) -> HttpResponse:
+    idempotency_key = req.headers.get("Idempotency-Key", "")
+    if not 16 <= len(idempotency_key) <= 128 or not all(
+        character.isalnum() or character in "_-" for character in idempotency_key
+    ):
+        return response(False, "A valid Idempotency-Key is required.", 400)
     try:
         data = req.get_json()
     except ValueError:
@@ -275,24 +733,41 @@ def create_prompt(req: HttpRequest) -> HttpResponse:
             )
         return response(False, "Invalid request", 400)
 
+    service_username = verify_service_identity(req, prompt_input.username)
+    if service_username is None:
+        return response(False, "Service identity is invalid.", 401)
+
     try:
-        username = cast(str | None, next(iter(player_container.query_items(
+        player = await query_first_async(player_container,
             query="SELECT TOP 1 VALUE c.username FROM c WHERE LOWER(c.username) = @username",
             parameters=[
-                {"name": "@username", "value": prompt_input.username.lower()}
+                {"name": "@username", "value": service_username.lower()}
             ],
             enable_cross_partition_query=True
-        )), None))
+        )
+        username = cast(str | None, player)
         if username is None:
             return response(False, "Player not found.", 404)
 
-        detected_language, translations = translate_prompt(prompt_input.text)
+        request_fingerprint = prompt_request_fingerprint(service_username, prompt_input)
+        prompt_id = prompt_operation_id(username, idempotency_key)
+        claim = await acquire_prompt_operation(username, prompt_id, request_fingerprint)
+        if claim["status"] == "conflict":
+            return response(False, "Idempotency key was already used for different input.", 409)
+        if claim["status"] == "completed":
+            return prompt_operation_response(prompt_id, "completed")
+        if claim["status"] == "pending":
+            return prompt_operation_response(prompt_id, "pending", "Prompt translation is in progress.")
+
+        lease_token = claim["lease_token"]
+        detected_language, translations = await translate_prompt(prompt_input.text)
         source_language = detected_language["language"]
         if (
             source_language not in SUPPORTED_LANGUAGES
             or detected_language["score"] < 0.2
         ):
-            return response(False, "Unsupported language.")
+            await fail_prompt_operation(username, prompt_id, lease_token, "Unsupported language.")
+            return prompt_operation_response(prompt_id, "failed", "Unsupported language.")
 
         translated_text = {
             translation["language"]: translation["text"]
@@ -300,7 +775,7 @@ def create_prompt(req: HttpRequest) -> HttpResponse:
         }
         translated_text[source_language] = prompt_input.text
         prompt = Prompt(
-            id=str(uuid.uuid4()),
+            id=prompt_id,
             username=username,
             texts=[
                 TextEntry(
@@ -311,83 +786,217 @@ def create_prompt(req: HttpRequest) -> HttpResponse:
             ],
             tags=prompt_input.tags
         )
-        prompt_container.create_item(prompt.model_dump())
+        prompt_document = prompt.model_dump()
+        if not await finish_prompt_operation(username, prompt_id, lease_token, prompt_document):
+            return prompt_operation_response(prompt_id, "pending", "Prompt translation is still in progress.")
     except (
         CosmosHttpResponseError,
-        requests.RequestException,
+        httpx.HTTPError,
         KeyError,
         TypeError,
         ValueError,
         IndexError
     ):
         logging.exception("Error while creating prompt")
+        if "lease_token" in locals():
+            try:
+                await fail_prompt_operation(username, prompt_id, lease_token, "Prompt creation failed.")
+            except CosmosHttpResponseError:
+                logging.exception("Could not save the failed prompt operation status")
         return response(False, "Server error", 500)
 
-    return response(True, "OK")
+    return prompt_operation_response(prompt_id, "completed")
 
 
-@app.route("prompt/moderate", methods=["post"])
-def moderate_prompts(req: HttpRequest) -> HttpResponse:
+@app.route("prompt/status", methods=["post"], auth_level=func.AuthLevel.FUNCTION)
+async def prompt_operation_status(req: HttpRequest) -> HttpResponse:
+    idempotency_key = req.headers.get("Idempotency-Key", "")
+    if not 16 <= len(idempotency_key) <= 128 or not all(
+        character.isalnum() or character in "_-" for character in idempotency_key
+    ):
+        return response(False, "A valid Idempotency-Key is required.", 400)
+    try:
+        data = req.get_json()
+    except ValueError:
+        return response(False, "Invalid request", 400)
+    if not isinstance(data, dict) or not isinstance(data.get("username"), str):
+        return response(False, "Invalid request", 400)
+
+    service_username = verify_service_identity(req, data["username"])
+    if service_username is None:
+        return response(False, "Service identity is invalid.", 401)
+    try:
+        player = await query_first_async(
+            player_container,
+            query="SELECT TOP 1 VALUE c.username FROM c WHERE LOWER(c.username) = @username",
+            parameters=[{"name": "@username", "value": service_username.lower()}],
+            enable_cross_partition_query=True,
+        )
+        username = cast(str | None, player)
+        if username is None:
+            return response(False, "Player not found.", 404)
+        operation_id = prompt_operation_id(username, idempotency_key)
+        operation = await database_call(
+            prompt_container.read_item, item=operation_id, partition_key=username
+        )
+    except CosmosResourceNotFoundError:
+        return response(False, "Prompt operation was not found.", 404)
+    except CosmosHttpResponseError:
+        logging.exception("Could not read prompt operation status")
+        return response(False, "Server error", 500)
+
+    if "texts" in operation and "tags" in operation:
+        return prompt_operation_response(operation_id, "completed")
+    if operation.get("operation_status") == "failed":
+        return prompt_operation_response(
+            operation_id,
+            "failed",
+            operation.get("operation_message", "Prompt creation failed."),
+        )
+    return prompt_operation_response(
+        operation_id, "pending", "Prompt translation is in progress."
+    )
+
+
+@app.route("prompt/moderate", methods=["post"], auth_level=func.AuthLevel.FUNCTION)
+async def moderate_prompts(req: HttpRequest) -> HttpResponse:
+    idempotency_key = req.headers.get("Idempotency-Key", "")
+    if not 16 <= len(idempotency_key) <= 128 or not all(
+        character.isalnum() or character in "_-" for character in idempotency_key
+    ):
+        return response(False, "A valid Idempotency-Key is required.", 400)
     try:
         prompt_input = PromptModerateInput.model_validate(req.get_json())
     except ValueError:
         return response(False, "Invalid request", 400)
 
-    results = []
+    operation_id = moderation_operation_id(idempotency_key)
+    request_fingerprint = moderation_request_fingerprint(prompt_input.prompt_ids)
     try:
-        for prompt_id in prompt_input.prompt_ids:
-            prompt = next(iter(prompt_container.query_items(
-                query="SELECT TOP 1 c.id, c.texts FROM c WHERE c.id = @id",
-                parameters=[{"name": "@id", "value": prompt_id}],
-                enable_cross_partition_query=True
-            )), None)
-            if prompt is None:
-                continue
+        claim = await acquire_moderation_operation(operation_id, request_fingerprint)
+    except CosmosHttpResponseError:
+        logging.exception("Could not claim moderation operation")
+        return response(False, "Moderation operation could not be claimed.", 409)
+    if claim["status"] == "conflict":
+        return response(False, "Idempotency key was already used for different input.", 409)
+    if claim["status"] == "completed":
+        return json_response({
+            "operationId": operation_id,
+            "status": "completed",
+            "success": claim["results"],
+        })
+    if claim["status"] == "pending":
+        return json_response({
+            "operationId": operation_id,
+            "status": "pending",
+            "success": [],
+        }, 202)
 
-            english_text = next(
-                text["text"]
-                for text in prompt["texts"]
-                if text["language"] == "en"
-            )
-            analysis = moderate_text(english_text)["categoriesAnalysis"]
-            average_severity = sum(
-                category["severity"] for category in analysis
-            ) / 4
-            results.append({
-                "prompt-id": prompt["id"],
-                "outcome": average_severity > 2,
-                "average_severity": average_severity
-            })
+    result = await run_moderation_operation(
+        prompt_input.prompt_ids, operation_id, claim["lease_token"]
+    )
+    return result
+
+
+@app.route("prompt/moderate/status", methods=["post"], auth_level=func.AuthLevel.FUNCTION)
+async def moderation_operation_status(req: HttpRequest) -> HttpResponse:
+    idempotency_key = req.headers.get("Idempotency-Key", "")
+    if not 16 <= len(idempotency_key) <= 128 or not all(
+        character.isalnum() or character in "_-" for character in idempotency_key
+    ):
+        return response(False, "A valid Idempotency-Key is required.", 400)
+    try:
+        prompt_input = PromptModerateInput.model_validate(req.get_json())
+    except ValueError:
+        return response(False, "Invalid request", 400)
+
+    operation_id = moderation_operation_id(idempotency_key)
+    request_fingerprint = moderation_request_fingerprint(prompt_input.prompt_ids)
+    try:
+        claim = await acquire_moderation_operation(
+            operation_id, request_fingerprint, allow_create=False
+        )
+    except CosmosHttpResponseError:
+        logging.exception("Could not claim moderation operation during status recovery")
+        return response(False, "Server error", 500)
+    if claim["status"] == "not_found":
+        return response(False, "Moderation operation was not found.", 404)
+    if claim["status"] == "conflict":
+        return response(False, "Idempotency key was already used for different input.", 409)
+    if claim["status"] == "completed":
+        return json_response({
+            "operationId": operation_id,
+            "status": "completed",
+            "success": claim["results"],
+        })
+    if claim["status"] == "pending":
+        return json_response({
+            "operationId": operation_id,
+            "status": "pending",
+            "success": [],
+        }, 202)
+    return await run_moderation_operation(
+        prompt_input.prompt_ids, operation_id, claim["lease_token"]
+    )
+
+
+async def run_moderation_operation(prompt_ids: list[str], operation_id: str, lease_token: str):
+    try:
+        results = await perform_moderation(prompt_ids, operation_id, lease_token)
     except (
         CosmosHttpResponseError,
-        requests.RequestException,
+        httpx.HTTPError,
         KeyError,
         TypeError,
         ValueError,
         IndexError,
-        StopIteration
+        StopIteration,
     ):
         logging.exception("Error while moderating prompts")
-        return response(False, "Server error", 500)
+        try:
+            await fail_prompt_operation(
+                MODERATION_OPERATION_PARTITION,
+                operation_id,
+                lease_token,
+                "Prompt moderation failed.",
+            )
+        except CosmosHttpResponseError:
+            logging.exception("Could not save the failed moderation status")
+        return json_response({
+            "operationId": operation_id,
+            "status": "failed",
+            "success": [],
+            "msg": "Server error",
+        }, 500)
+    if results is None:
+        return json_response({
+            "operationId": operation_id,
+            "status": "pending",
+            "success": [],
+        }, 202)
+    return json_response({
+        "operationId": operation_id,
+        "status": "completed",
+        "success": results,
+    })
 
-    return json_response({"success": results})
 
-
-@app.route("prompt/delete", methods=["post"])
-def delete_prompts(req: HttpRequest) -> HttpResponse:
+@app.route("prompt/delete", methods=["post"], auth_level=func.AuthLevel.FUNCTION)
+async def delete_prompts(req: HttpRequest) -> HttpResponse:
     try:
         prompt_input = PromptDeleteInput.model_validate(req.get_json())
     except ValueError:
         return response(False, "Invalid request", 400)
 
     try:
-        username = next(iter(player_container.query_items(
+        player = await query_first_async(player_container,
             query="SELECT TOP 1 VALUE c.username FROM c WHERE LOWER(c.username) = @username",
             parameters=[
                 {"name": "@username", "value": prompt_input.username.lower()}
             ],
             enable_cross_partition_query=True
-        )), None)
+        )
+        username = cast(str | None, player)
         if username is None:
             return response(
                 False,
@@ -395,15 +1004,19 @@ def delete_prompts(req: HttpRequest) -> HttpResponse:
                 404
             )
 
-        prompts = list(prompt_container.query_items(
-            query="SELECT c.id, c.username FROM c WHERE LOWER(c.username) = @username",
+        prompts = await query_all_async(prompt_container,
+            query=(
+                "SELECT c.id, c.username FROM c WHERE LOWER(c.username) = @username "
+                "AND IS_DEFINED(c.texts) AND IS_DEFINED(c.tags)"
+            ),
             parameters=[
                 {"name": "@username", "value": prompt_input.username.lower()}
             ],
             enable_cross_partition_query=True
-        ))
+        )
         for prompt in prompts:
-            prompt_container.delete_item(
+            await database_call(
+                prompt_container.delete_item,
                 item=prompt["id"],
                 partition_key=prompt["username"]
             )
@@ -414,8 +1027,8 @@ def delete_prompts(req: HttpRequest) -> HttpResponse:
     return response(True, f"{len(prompts)} prompts deleted")
 
 
-@app.route("utils/get", methods=["post"])
-def get_prompts(req: HttpRequest) -> HttpResponse:
+@app.route("utils/get", methods=["post"], auth_level=func.AuthLevel.FUNCTION)
+async def get_prompts(req: HttpRequest) -> HttpResponse:
     try:
         prompt_input = PromptFilterInput.model_validate(req.get_json())
     except ValueError:
@@ -429,10 +1042,11 @@ def get_prompts(req: HttpRequest) -> HttpResponse:
         return json_response([])
 
     try:
-        prompts = prompt_container.query_items(
+        prompts = await query_all_async(prompt_container,
             query=(
                 "SELECT c.id, c.username, c.texts, c.tags FROM c "
-                "WHERE ARRAY_CONTAINS(@players, LOWER(c.username))"
+                "WHERE ARRAY_CONTAINS(@players, LOWER(c.username)) "
+                "AND IS_DEFINED(c.texts) AND IS_DEFINED(c.tags)"
             ),
             parameters=[
                 {"name": "@players", "value": normalized_players}

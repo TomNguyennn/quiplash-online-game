@@ -60,6 +60,9 @@ def restore_database(client, name, snapshot):
     database = client.create_database(id=name, offer_throughput=1000)
     for entry in snapshot["containers"]:
         definition = dict(entry["definition"])
+        if definition.get("id") == "prompt":
+            # Enable per-item TTL for operation markers while keeping normal prompts alive.
+            definition["defaultTtl"] = -1
         partition = definition.pop("partitionKey")
         paths = partition["paths"]
         definition["partition_key"] = PartitionKey(

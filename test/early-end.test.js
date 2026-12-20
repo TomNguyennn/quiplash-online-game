@@ -48,7 +48,7 @@ for (const persistenceFails of [false, true]) {
     assert.equal(latest.phase, 'scores');
     sockets[2].emit('disconnect');
     const result = await request(host, 'game:end');
-    assert.equal(result.ok, !persistenceFails);
+    assert.equal(result.ok, !persistenceFails, JSON.stringify(result));
     assert.equal(latest.phase, 'game-over');
     assert.deepEqual(latest.winners, ['Alice', 'Bob', 'Carol']);
     assert.equal(saved.length, 3);

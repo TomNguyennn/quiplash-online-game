@@ -1,6 +1,10 @@
 'use strict';
 
-async function apiRequest(route, method = 'GET', body) {
+const { createHash, createHmac } = require('node:crypto');
+const { performance } = require('node:perf_hooks');
+const telemetry = require('../src/modules/telemetry');
+
+async function apiRequest(route, method = 'GET', body, additionalHeaders = {}, serviceIdentity) {
   const base = process.env.BACKEND?.trim();
   if (!base) throw new Error('BACKEND is not configured');
   const endpoint = new URL(base);
@@ -12,25 +16,68 @@ async function apiRequest(route, method = 'GET', body) {
   if (!local && endpoint.protocol !== 'https:') throw new Error('Remote BACKEND must use HTTPS');
   if (!local && !key) throw new Error('AZURE_FUNCTION_API_KEY is not configured');
 
-  const response = await fetch(`${base.replace(/\/$/, '')}/${route.replace(/^\//, '')}`, {
-    method,
-    redirect: 'error',
-    headers: {
-      ...(!local ? { 'x-functions-key': key } : {}),
-      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(15000),
-  });
-
-  let data;
+  const requestBody = body === undefined ? undefined : JSON.stringify(body);
+  const requestRoute = route.replace(/^\//, '');
+  const identityHeaders = serviceIdentity
+    ? signServiceIdentity(method, requestRoute, requestBody, serviceIdentity,
+      additionalHeaders['Idempotency-Key'])
+    : {};
+  const startedAt = performance.now();
   try {
-    data = await response.json();
-  } catch {
-    throw invalidResponse(route, response.status);
+    const response = await fetch(`${base.replace(/\/$/, '')}/${requestRoute}`, {
+      method,
+      redirect: 'error',
+      headers: {
+        ...(!local ? { 'x-functions-key': key } : {}),
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...additionalHeaders,
+        ...identityHeaders,
+      },
+      ...(requestBody === undefined ? {} : { body: requestBody }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw invalidResponse(route, response.status);
+    }
+    if (data === null) throw invalidResponse(route, response.status);
+    telemetry.record('backend_request', {
+      operation: requestRoute,
+      outcome: response.ok ? 'success' : 'failure',
+      statusCode: response.status,
+      durationMs: performance.now() - startedAt,
+    });
+    return { response, data };
+  } catch (error) {
+    telemetry.record('backend_request', {
+      operation: requestRoute,
+      outcome: 'error',
+      durationMs: performance.now() - startedAt,
+    });
+    throw error;
   }
-  if (data === null) throw invalidResponse(route, response.status);
-  return { response, data };
+}
+
+function signServiceIdentity(method, route, requestBody, identity, idempotencyKey) {
+  const secret = process.env.SERVICE_IDENTITY_SECRET?.trim();
+  if (!secret || Buffer.byteLength(secret) < 32) {
+    throw new Error('SERVICE_IDENTITY_SECRET must contain at least 32 bytes');
+  }
+  if (typeof requestBody !== 'string' || typeof identity !== 'string' || !identity.trim() ||
+      typeof idempotencyKey !== 'string' || !idempotencyKey) {
+    throw new Error('A request body, service identity, and idempotency key are required');
+  }
+  const timestamp = Math.floor(Date.now() / 1000);
+  const username = identity.trim();
+  const bodyDigest = createHash('sha256').update(requestBody).digest('hex');
+  const message = [method.toUpperCase(), route, idempotencyKey, timestamp,
+    username.toLowerCase(), bodyDigest].join('\n');
+  const signature = createHmac('sha256', secret).update(message).digest('base64url');
+  const encodedIdentity = Buffer.from(username, 'utf8').toString('base64url');
+  return { 'X-Quiplash-Service-Identity': `${timestamp}.${encodedIdentity}.${signature}` };
 }
 
 function invalidResponse(route, status) {

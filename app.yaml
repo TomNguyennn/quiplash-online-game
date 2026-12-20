@@ -15,9 +15,23 @@ skip_files:
   - ^Quiplashnn1c23/.*
   - ^test/.*
 
-# Keep one instance until every game state transition is persisted.
+# Keep one GAE instance until shared Redis and multi-instance acceptance are configured.
 manual_scaling:
   instances: 1
+
+readiness_check:
+  path: "/healthz"
+  check_interval_sec: 5
+  timeout_sec: 4
+  failure_threshold: 2
+  success_threshold: 2
+
+liveness_check:
+  path: "/healthz"
+  check_interval_sec: 30
+  timeout_sec: 4
+  failure_threshold: 4
+  success_threshold: 2
 
 # Use low resources during development and testing
 resources:
@@ -26,4 +40,5 @@ resources:
   disk_size_gb: 10
 
 env_variables:
+  NODE_ENV: "production"
   AI_URL: "https://quiplash-prompt-generator.openai.azure.com/"

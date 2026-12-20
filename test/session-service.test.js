@@ -24,6 +24,27 @@ test('sessions retain stable identity and revocation invalidates an issued JWT',
   await assert.rejects(service.authenticate(token), { statusCode: 401 });
 });
 
+test('repeated login creation with the same operation ID reuses one session', async () => {
+  const records = new Map();
+  let creates = 0;
+  const service = createSessionService({ secret: 'a'.repeat(32), store: {
+    async create(session) {
+      creates += 1;
+      if (records.has(session.id)) throw Object.assign(new Error('Conflict'), { code: 409 });
+      records.set(session.id, session);
+    },
+    async find(id) { return records.get(id); },
+  } });
+
+  const first = await service.create({ id: 'player-1', username: 'Alice' }, 'login-operation-1');
+  const retry = await service.create({ id: 'player-1', username: 'Alice' }, 'login-operation-1');
+
+  assert.equal(retry.session.id, first.session.id);
+  assert.equal(retry.token, first.token);
+  assert.equal(creates, 2);
+  assert.equal(records.size, 1);
+});
+
 test('access tokens expire at fifteen minutes', async () => {
   const { service, advance } = fixture();
   const { token } = await service.create({ id: 'player-id', username: 'Alice' });

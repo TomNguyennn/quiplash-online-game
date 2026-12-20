@@ -84,6 +84,7 @@ test('reconnecting before the deadline preserves the running game', async contex
 test('a connected audience member prevents reset and gets their own grace period', async context => {
   const game = await runningGame(context);
   const audience = await game.join('Spectator');
+  assert.equal(game.state().participants.find(member => member.username === 'Spectator')?.connected, true);
   game.sockets.forEach(socket => socket.emit('disconnect'));
   context.mock.timers.tick(300000);
   assert.equal(game.state().phase, 'answers');

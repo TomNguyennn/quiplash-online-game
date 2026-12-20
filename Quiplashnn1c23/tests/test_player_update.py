@@ -5,6 +5,8 @@ import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from service_identity_fixtures import SERVICE_IDENTITY_SECRET, signed_identity_header
+from async_test_helpers import run_async
 
 import azure.functions as func
 from azure.cosmos.exceptions import CosmosHttpResponseError
@@ -28,22 +30,42 @@ with patch.dict(os.environ, ENVIRONMENT), patch(
 
 class UpdatePlayerTests(unittest.TestCase):
     def setUp(self):
+        environment = patch.dict(os.environ, {"SERVICE_IDENTITY_SECRET": SERVICE_IDENTITY_SECRET})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.container = Mock()
-        self.container.query_items.return_value = iter(("player-id",))
+        self.container.query_items.side_effect = lambda **_: iter(({
+            "id": "player-id", "username": "Luisx",
+        },))
+        self.container.read_item.return_value = {
+            "id": "player-id", "username": "Luisx", "games_played": 0,
+            "total_score": 0, "score_awards": {}, "_etag": "v1",
+        }
         function_app.player_container = self.container
 
-    def request(self, payload):
+    def request(self, payload, idempotency_key="score-operation-0001", include_identity=True):
+        body = json.dumps(payload).encode()
+        headers = {"Idempotency-Key": idempotency_key}
+        if include_identity and isinstance(payload.get("username"), str):
+            headers["X-Quiplash-Service-Identity"] = signed_identity_header(
+                "PUT", "player/update", payload, payload["username"],
+                idempotency_key=idempotency_key,
+            )
         return func.HttpRequest(
             method="PUT",
             url="http://localhost/player/update",
-            body=json.dumps(payload).encode(),
+            body=body,
+            headers=headers,
         )
 
     def body(self, response):
         return json.loads(response.get_body())
 
+    def update_player(self, request):
+        return run_async(function_app.update_player(request))
+
     def test_adds_games_and_score_case_insensitively(self):
-        response = function_app.update_player(self.request({
+        response = self.update_player(self.request({
             "username": "LUISX",
             "add_to_games_played": 2,
             "add_to_score": 50,
@@ -53,30 +75,36 @@ class UpdatePlayerTests(unittest.TestCase):
         self.assertEqual({"result": True, "msg": "OK"}, self.body(response))
         parameters = self.container.query_items.call_args.kwargs["parameters"]
         self.assertEqual("luisx", parameters[0]["value"])
-        self.container.patch_item.assert_called_once_with(
-            item="player-id",
-            partition_key="player-id",
-            patch_operations=[
-                {"op": "incr", "path": "/games_played", "value": 2},
-                {"op": "incr", "path": "/total_score", "value": 50},
-            ],
-        )
+        updated = self.container.replace_item.call_args.kwargs["body"]
+        self.assertEqual(2, updated["games_played"])
+        self.assertEqual(50, updated["total_score"])
+        self.assertIn("score-operation-0001", updated["score_awards"])
+
+    def test_reads_and_replaces_players_by_normalized_username_after_cutover(self):
+        with patch.dict(os.environ, {"PlayerPartitionKeyPath": "/normalized_username"}):
+            response = self.update_player(self.request({
+                "username": "Luisx", "add_to_games_played": 1, "add_to_score": 10,
+            }))
+
+        self.assertEqual(200, response.status_code)
+        self.assertEqual("luisx", self.container.read_item.call_args.kwargs["partition_key"])
+        self.assertEqual("luisx", self.container.replace_item.call_args.kwargs["body"]["username"].lower())
 
     def test_accepts_zero_increments(self):
-        response = function_app.update_player(self.request({
+        response = self.update_player(self.request({
             "username": "Luisx",
             "add_to_games_played": 0,
             "add_to_score": 0,
         }))
 
         self.assertEqual({"result": True, "msg": "OK"}, self.body(response))
-        self.container.patch_item.assert_called_once()
+        self.container.replace_item.assert_called_once()
 
     def test_rejects_negative_scores_without_updating(self):
         for games, score in ((-1, 0), (0, -1)):
             with self.subTest(games=games, score=score):
                 self.container.reset_mock()
-                response = function_app.update_player(self.request({
+                response = self.update_player(self.request({
                     "username": "Luisx",
                     "add_to_games_played": games,
                     "add_to_score": score,
@@ -86,12 +114,12 @@ class UpdatePlayerTests(unittest.TestCase):
                     {"result": False, "msg": "Invalid scores."},
                     self.body(response),
                 )
-                self.container.patch_item.assert_not_called()
+                self.container.replace_item.assert_not_called()
 
     def test_rejects_nonexistent_player_without_updating(self):
-        self.container.query_items.return_value = iter(())
+        self.container.query_items.side_effect = lambda **_: iter(())
 
-        response = function_app.update_player(self.request({
+        response = self.update_player(self.request({
             "username": "missing",
             "add_to_games_played": 1,
             "add_to_score": 10,
@@ -102,10 +130,10 @@ class UpdatePlayerTests(unittest.TestCase):
             {"result": False, "msg": "Player does not exist."},
             self.body(response),
         )
-        self.container.patch_item.assert_not_called()
+        self.container.replace_item.assert_not_called()
 
     def test_rejects_invalid_request(self):
-        response = function_app.update_player(self.request({
+        response = self.update_player(self.request({
             "username": "Luisx",
             "add_to_games_played": 1,
         }))
@@ -115,7 +143,64 @@ class UpdatePlayerTests(unittest.TestCase):
             {"result": False, "msg": "Invalid request"},
             self.body(response),
         )
-        self.container.patch_item.assert_not_called()
+        self.container.replace_item.assert_not_called()
+
+    def test_rejects_missing_idempotency_key(self):
+        response = self.update_player(self.request({
+            "username": "Luisx", "add_to_games_played": 1, "add_to_score": 10,
+        }, idempotency_key="short"))
+
+        self.assertEqual(400, response.status_code)
+        self.container.read_item.assert_not_called()
+
+    def test_rejects_missing_service_identity_before_lookup(self):
+        request = self.request({
+            "username": "Luisx", "add_to_games_played": 1, "add_to_score": 10,
+        }, include_identity=False)
+
+        response = self.update_player(request)
+
+        self.assertEqual(401, response.status_code)
+        self.container.query_items.assert_not_called()
+
+    def test_retries_do_not_increment_score_twice(self):
+        player = {
+            "id": "player-id", "username": "Luisx", "games_played": 0,
+            "total_score": 0, "score_awards": {}, "_etag": "v1",
+        }
+        self.container.read_item.side_effect = lambda **_: dict(player)
+
+        def replace_item(**values):
+            player.update(values["body"])
+            player["_etag"] = "v2"
+
+        self.container.replace_item.side_effect = replace_item
+        payload = {"username": "Luisx", "add_to_games_played": 1, "add_to_score": 10}
+
+        first = self.update_player(self.request(payload))
+        retry = self.update_player(self.request(payload))
+
+        self.assertEqual(200, first.status_code)
+        self.assertEqual(200, retry.status_code)
+        self.assertEqual(1, player["games_played"])
+        self.assertEqual(10, player["total_score"])
+        self.assertEqual(1, self.container.replace_item.call_count)
+
+    def test_reused_score_key_with_different_input_is_rejected(self):
+        player = {
+            "id": "player-id", "username": "Luisx", "games_played": 1,
+            "total_score": 10,
+            "score_awards": {"score-operation-0001": "an-existing-fingerprint"},
+            "_etag": "v1",
+        }
+        self.container.read_item.return_value = player
+
+        response = self.update_player(self.request({
+            "username": "Luisx", "add_to_games_played": 1, "add_to_score": 99,
+        }))
+
+        self.assertEqual(409, response.status_code)
+        self.container.replace_item.assert_not_called()
 
     def test_returns_server_error_when_cosmos_fails(self):
         self.container.query_items.side_effect = CosmosHttpResponseError(
@@ -123,7 +208,7 @@ class UpdatePlayerTests(unittest.TestCase):
         )
 
         with self.assertLogs(level="ERROR"):
-            response = function_app.update_player(self.request({
+            response = self.update_player(self.request({
                 "username": "Luisx",
                 "add_to_games_played": 1,
                 "add_to_score": 10,
