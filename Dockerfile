@@ -12,6 +12,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 COPY app.js ./app.js
+COPY scripts/start.js ./scripts/start.js
 COPY server ./server
 COPY public ./public
 COPY views ./views

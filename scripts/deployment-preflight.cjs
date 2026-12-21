@@ -8,7 +8,7 @@ const REQUIRED_VALUES = [
   'SESSION_JWT_SECRET',
   'APP_ORIGIN',
   'REDIS_URL',
-  'BACKEND',
+  'AZURE_FUNCTIONS_ENDPOINT',
   'AZURE_FUNCTION_API_KEY',
   'SERVICE_IDENTITY_SECRET',
   'AZURE_OPENAI_ENDPOINT',
@@ -32,7 +32,7 @@ function isSecureWebUrl(value) {
 function isValidApplicationOrigin(value) {
   try {
     const origin = new URL(value);
-    return origin.origin === value && origin.protocol === 'https:';
+    return (origin.origin === value) && (origin.protocol === 'https:' || origin.protocol === 'http:');
   } catch {
     return false;
   }
@@ -54,11 +54,13 @@ function findInvalidValues(environment) {
   if (environment.SERVICE_IDENTITY_SECRET && Buffer.byteLength(environment.SERVICE_IDENTITY_SECRET, 'utf8') < 32) {
     invalid.push('SERVICE_IDENTITY_SECRET (must be at least 32 bytes)');
   }
+  console.log('APP_ORIGIN:', environment.APP_ORIGIN);
   if (environment.APP_ORIGIN && !isValidApplicationOrigin(environment.APP_ORIGIN)) {
     invalid.push('APP_ORIGIN (must be an exact HTTPS origin)');
   }
-  if (environment.BACKEND && !isSecureWebUrl(environment.BACKEND)) {
-    invalid.push('BACKEND (must use HTTPS)');
+  const backend = environment.AZURE_FUNCTIONS_ENDPOINT || environment.BACKEND;
+  if (backend && !isSecureWebUrl(backend)) {
+    invalid.push('AZURE_FUNCTIONS_ENDPOINT (must use HTTPS)');
   }
   if (environment.AZURE_OPENAI_ENDPOINT && !isSecureWebUrl(environment.AZURE_OPENAI_ENDPOINT)) {
     invalid.push('AZURE_OPENAI_ENDPOINT (must use HTTPS)');

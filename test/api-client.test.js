@@ -94,9 +94,9 @@ for (const backend of ['http://localhost:8181', 'http://localhost:8181/']) {
   });
 }
 
-test('rejects requests when BACKEND is missing despite a legacy endpoint', async context => {
+test('rejects requests when the Azure Functions endpoint is missing', async context => {
   configureEnvironment(context, { AZURE_FUNCTIONS_ENDPOINT: 'https://ignored.example' });
-  await assert.rejects(apiRequest('player/login'), /BACKEND is not configured/);
+  await assert.rejects(apiRequest('player/login'), /AZURE_FUNCTIONS_ENDPOINT is not configured/);
 });
 
 for (const status of [401, 403, 404, 500]) {

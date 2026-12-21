@@ -11,7 +11,7 @@ function validEnvironment() {
     SESSION_JWT_SECRET: 'a'.repeat(32),
     APP_ORIGIN: 'https://quiplash.example',
     REDIS_URL: 'rediss://redis.example:6380',
-    BACKEND: 'https://functions.example',
+    AZURE_FUNCTIONS_ENDPOINT: 'https://functions.example',
     AZURE_FUNCTION_API_KEY: 'function-key',
     SERVICE_IDENTITY_SECRET: 'b'.repeat(32),
     AZURE_OPENAI_ENDPOINT: 'https://ai.example',

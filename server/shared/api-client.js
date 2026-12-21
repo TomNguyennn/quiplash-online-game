@@ -5,8 +5,8 @@ const { performance } = require('node:perf_hooks');
 const telemetry = require('../src/modules/telemetry');
 
 async function apiRequest(route, method = 'GET', body, additionalHeaders = {}, serviceIdentity) {
-  const base = process.env.BACKEND?.trim();
-  if (!base) throw new Error('BACKEND is not configured');
+  const base = (process.env.AZURE_FUNCTIONS_ENDPOINT || process.env.BACKEND)?.trim();
+  if (!base) throw new Error('AZURE_FUNCTIONS_ENDPOINT is not configured');
   const endpoint = new URL(base);
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
   if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {

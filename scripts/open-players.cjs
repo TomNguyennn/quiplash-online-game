@@ -2,7 +2,7 @@
 
 const { chromium } = require('playwright-core');
 
-const DEFAULT_GAME_URL = 'http://localhost:8080';
+const DEFAULT_GAME_URL = 'https://comp3207-quiplash-516020.nw.r.appspot.com';
 const REQUEST_TIMEOUT = 35000;
 
 function createPlayers() {
