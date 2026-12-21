@@ -49,7 +49,7 @@ function createRoomRoutes({ rooms, sessions, origin, rateLimiter }) {
   router.post('/:code/join', async (request, response) => {
     try {
       if (!await enforceRateLimit(rateLimiter,
-        rateLimitKey('room-join', request.session.playerId), RATE_LIMITS.roomJoin, response)) return;
+        rateLimitKey('room-join', request.session.id), RATE_LIMITS.roomJoin, response)) return;
       const code = typeof request.params.code === 'string' ? request.params.code.toUpperCase() : '';
       const operation = createGameOperation(request.session.playerId, `room:join:${code}`,
         request.headers['idempotency-key'], { code });

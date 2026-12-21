@@ -63,6 +63,14 @@ class NormalizedUsernameMigrationTests(unittest.TestCase):
         self.assertEqual(["alice", "alice"], [p["normalized_username"] for p in players])
         self.assertEqual({"alice": ["one", "two"]}, duplicates)
 
+    def test_checks_the_lease_before_and_after_each_target_write(self):
+        heartbeats = []
+
+        migrate_players(self.players, self.target, self.checkpoint,
+                        self.source_fingerprint, lambda: heartbeats.append(True))
+
+        self.assertEqual(6, len(heartbeats))
+
     def test_resumes_after_an_interruption_without_copying_a_record_twice(self):
         self.target.fail_after_first = True
         with self.assertRaisesRegex(RuntimeError, "simulated interruption"):

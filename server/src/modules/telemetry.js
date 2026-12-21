@@ -15,7 +15,7 @@ function record(event, values = {}) {
 
 function isSafeValue(name, value) {
   if (name === 'durationMs') return Number.isFinite(value) && value >= 0;
-  return typeof value === 'string' && /^[a-z0-9_.:-]{1,64}$/i.test(value) ||
+  return typeof value === 'string' && /^[a-z0-9_./:-]{1,64}$/i.test(value) ||
     Number.isSafeInteger(value) && value >= 0;
 }
 

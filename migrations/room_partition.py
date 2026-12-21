@@ -99,22 +99,30 @@ def copy_rooms(rooms, target, checkpoint_path, source_fingerprint, heartbeat=Non
     for room in rooms:
         if last_room_id and room["id"] <= last_room_id:
             continue
+        if heartbeat:
+            heartbeat()
         try:
             target.create_item(room)
         except CosmosResourceExistsError:
             existing = target.read_item(item=room["id"], partition_key=room["roomId"])
             if fingerprint(clean_room(existing)) != fingerprint(room):
                 raise ValueError(f"Target room {room['code']} differs from source")
-        write_checkpoint(checkpoint_path, source_fingerprint, room["id"])
-        last_room_id = room["id"]
-        copied += 1
         if heartbeat:
             heartbeat()
+        write_checkpoint(checkpoint_path, source_fingerprint, room["id"])
+        if heartbeat:
+            heartbeat()
+        last_room_id = room["id"]
+        copied += 1
     return copied
 
 
-def verify_target(rooms, target):
-    target_rooms = [clean_room(item) for item in target.read_all_items()]
+def verify_target(rooms, target, heartbeat=None):
+    target_rooms = []
+    for item in target.read_all_items():
+        if heartbeat:
+            heartbeat()
+        target_rooms.append(clean_room(item))
     target_rooms.sort(key=lambda item: item["id"])
     if fingerprint(target_rooms) != fingerprint(rooms):
         raise ValueError("Target room contents differ from the source")
@@ -185,14 +193,18 @@ def main():
             return
         from migrations.lease import create_state_container, migration_lease
 
-        checksum = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        checksum = hashlib.sha256(
+            Path(__file__).read_bytes() + Path(__file__).with_name("lease.py").read_bytes()
+        ).hexdigest()
         state = create_state_container(database)
-        with migration_lease(state, MIGRATION_ID, checksum) as lease:
+        inputs = {"environment": args.environment, "database": args.database,
+                  "source": args.source, "target": args.target}
+        with migration_lease(state, MIGRATION_ID, checksum, source_fingerprint, inputs) as lease:
             target = create_target_container(database, args.target)
             copied = copy_rooms(
                 rooms, target, checkpoint_path, source_fingerprint, lease.renew
             )
-            verify_target(rooms, target)
+            verify_target(rooms, target, lease.renew)
             print(json.dumps({"copiedOrVerified": copied, "verified": True}))
 
 

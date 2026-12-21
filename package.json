@@ -12,7 +12,7 @@
     "start": "node scripts/start.js",
     "start:container": "node scripts/start.js",
     "deploy:preflight": "node scripts/deployment-preflight.cjs",
-    "test": "node --test",
+    "test": "node --require ./scripts/node-test-env.cjs --test",
     "gdeploy": "npm run deploy:preflight && gcloud app deploy app.yaml --project=comp3207-quiplash-516020",
     "hdeploy": "git push heroku master"
   },

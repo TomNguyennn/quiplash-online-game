@@ -60,6 +60,14 @@ class RoomPartitionMigrationTests(unittest.TestCase):
         self.assertEqual(expected_room_id, self.target.rooms["ABCD23"]["roomId"])
         self.assertEqual({"phase": "answers"}, self.target.rooms["ABCD23"]["gameState"])
 
+    def test_checks_the_lease_before_and_after_each_target_write(self):
+        heartbeats = []
+
+        copy_rooms(self.rooms, self.target, self.checkpoint,
+                   fingerprint(self.rooms), lambda: heartbeats.append(True))
+
+        self.assertEqual(3, len(heartbeats))
+
     def test_detects_duplicate_room_codes_before_deriving_partition_ids(self):
         duplicate_rooms, duplicates = prepare_rooms(FakeRoomSource([
             {"id": "ABCD23", "code": "ABCD23", "roomId": "room-1"},

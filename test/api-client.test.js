@@ -4,7 +4,7 @@ const { createHash, createHmac } = require('node:crypto');
 const apiRequest = require('../server/shared/api-client');
 
 test('sends the Azure Function key only in the header and rejects redirects', async context => {
-  configureEnvironment(context, { BACKEND: 'https://example.azurewebsites.net/', AZURE_FUNCTION_API_KEY: 'test-key' });
+  configureEnvironment(context, { AZURE_FUNCTIONS_ENDPOINT: 'https://example.azurewebsites.net/', AZURE_FUNCTION_API_KEY: 'test-key' });
   context.mock.method(global, 'fetch', async (url, options) => {
     assert.equal(url, 'https://example.azurewebsites.net/player/login');
     assert.equal(options.headers['x-functions-key'], 'test-key');
@@ -16,7 +16,7 @@ test('sends the Azure Function key only in the header and rejects redirects', as
 });
 
 test('adds transaction idempotency headers without replacing the Azure Function key', async context => {
-  configureEnvironment(context, { BACKEND: 'https://example.azurewebsites.net', AZURE_FUNCTION_API_KEY: 'test-key' });
+  configureEnvironment(context, { AZURE_FUNCTIONS_ENDPOINT: 'https://example.azurewebsites.net', AZURE_FUNCTION_API_KEY: 'test-key' });
   context.mock.method(global, 'fetch', async (_url, options) => {
     assert.equal(options.headers['x-functions-key'], 'test-key');
     assert.equal(options.headers['Idempotency-Key'], 'operation-key-0001');
@@ -31,7 +31,7 @@ test('adds transaction idempotency headers without replacing the Azure Function 
 test('signs the exact request body and route with the server identity secret', async context => {
   const secret = 'service-identity-test-secret-32-bytes';
   configureEnvironment(context, {
-    BACKEND: 'https://example.azurewebsites.net',
+    AZURE_FUNCTIONS_ENDPOINT: 'https://example.azurewebsites.net',
     AZURE_FUNCTION_API_KEY: 'test-key',
     SERVICE_IDENTITY_SECRET: secret,
   });
@@ -52,7 +52,7 @@ test('signs the exact request body and route with the server identity secret', a
 });
 
 test('refuses signed backend mutations when the service secret is missing', async context => {
-  configureEnvironment(context, { BACKEND: 'http://localhost:8181' });
+  configureEnvironment(context, { AZURE_FUNCTIONS_ENDPOINT: 'http://localhost:8181' });
   await assert.rejects(
     apiRequest('player/update', 'PUT', { username: 'Alice' },
       { 'Idempotency-Key': 'score-operation-0001' }, 'Alice'),
@@ -61,12 +61,12 @@ test('refuses signed backend mutations when the service secret is missing', asyn
 });
 
 test('refuses a remote backend without a Function key', async context => {
-  configureEnvironment(context, { BACKEND: 'https://example.azurewebsites.net' });
+  configureEnvironment(context, { AZURE_FUNCTIONS_ENDPOINT: 'https://example.azurewebsites.net' });
   await assert.rejects(apiRequest('player/login'), /AZURE_FUNCTION_API_KEY is not configured/);
 });
 
 test('refuses to send a Function key over remote HTTP', async context => {
-  configureEnvironment(context, { BACKEND: 'http://example.azurewebsites.net', AZURE_FUNCTION_API_KEY: 'test-key' });
+  configureEnvironment(context, { AZURE_FUNCTIONS_ENDPOINT: 'http://example.azurewebsites.net', AZURE_FUNCTION_API_KEY: 'test-key' });
   await assert.rejects(apiRequest('player/login'), /must use HTTPS/);
 });
 
@@ -84,7 +84,7 @@ function configureEnvironment(context, values) {
 
 for (const backend of ['http://localhost:8181', 'http://localhost:8181/']) {
   test('uses local backend without leaking an Azure key: ' + backend, async context => {
-    configureEnvironment(context, { BACKEND: backend, AZURE_FUNCTIONS_ENDPOINT: 'https://ignored.example', AZURE_FUNCTION_API_KEY: 'test-key' });
+    configureEnvironment(context, { AZURE_FUNCTIONS_ENDPOINT: backend, AZURE_FUNCTION_API_KEY: 'test-key' });
     context.mock.method(global, 'fetch', async (url, options) => {
       assert.equal(url, 'http://localhost:8181/player/login');
       assert.equal(options.headers['x-functions-key'], undefined);
@@ -95,13 +95,13 @@ for (const backend of ['http://localhost:8181', 'http://localhost:8181/']) {
 }
 
 test('rejects requests when the Azure Functions endpoint is missing', async context => {
-  configureEnvironment(context, { AZURE_FUNCTIONS_ENDPOINT: 'https://ignored.example' });
+  configureEnvironment(context, {});
   await assert.rejects(apiRequest('player/login'), /AZURE_FUNCTIONS_ENDPOINT is not configured/);
 });
 
 for (const status of [401, 403, 404, 500]) {
   test(`reports HTTP ${status} when the backend response is not JSON`, async context => {
-    configureEnvironment(context, { BACKEND: 'http://localhost:8181' });
+    configureEnvironment(context, { AZURE_FUNCTIONS_ENDPOINT: 'http://localhost:8181' });
     context.mock.method(global, 'fetch', async () => ({
       status,
       json: async () => { throw new SyntaxError('Unexpected end of JSON input'); },
@@ -117,7 +117,7 @@ for (const status of [401, 403, 404, 500]) {
 }
 
 test('rejects a JSON null response before callers access its fields', async context => {
-  configureEnvironment(context, { BACKEND: 'http://localhost:8181' });
+  configureEnvironment(context, { AZURE_FUNCTIONS_ENDPOINT: 'http://localhost:8181' });
   context.mock.method(global, 'fetch', async () => ({ status: 200, json: async () => null }));
   await assert.rejects(apiRequest('player/login'), /invalid response \(HTTP 200\)/);
 });

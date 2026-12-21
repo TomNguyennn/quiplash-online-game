@@ -88,6 +88,8 @@ def migrate_players(players, target, checkpoint_path, source_fingerprint, heartb
     for player in players:
         if last_player_id and player["id"] <= last_player_id:
             continue
+        if heartbeat:
+            heartbeat()
         try:
             target.create_item(player)
         except CosmosResourceExistsError:
@@ -98,16 +100,22 @@ def migrate_players(players, target, checkpoint_path, source_fingerprint, heartb
                 raise ValueError(
                     f"Target record {player['id']} differs from the source; migration stopped"
                 )
-        write_checkpoint(checkpoint_path, source_fingerprint, player["id"])
-        last_player_id = player["id"]
-        migrated += 1
         if heartbeat:
             heartbeat()
+        write_checkpoint(checkpoint_path, source_fingerprint, player["id"])
+        if heartbeat:
+            heartbeat()
+        last_player_id = player["id"]
+        migrated += 1
     return migrated
 
 
-def verify_target(players, target):
-    target_players = [clean_player(item) for item in target.read_all_items()]
+def verify_target(players, target, heartbeat=None):
+    target_players = []
+    for item in target.read_all_items():
+        if heartbeat:
+            heartbeat()
+        target_players.append(clean_player(item))
     for player in target_players:
         player["normalized_username"] = normalized_username(player)
     target_players.sort(key=lambda item: item["id"])
@@ -181,14 +189,18 @@ def main():
             return
         from migrations.lease import create_state_container, migration_lease
 
-        checksum = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        checksum = hashlib.sha256(
+            Path(__file__).read_bytes() + Path(__file__).with_name("lease.py").read_bytes()
+        ).hexdigest()
         state = create_state_container(database)
-        with migration_lease(state, MIGRATION_ID, checksum) as lease:
+        inputs = {"environment": args.environment, "database": args.database,
+                  "source": args.source, "target": args.target}
+        with migration_lease(state, MIGRATION_ID, checksum, source_fingerprint, inputs) as lease:
             target = create_target_container(database, args.target)
             migrated = migrate_players(
                 players, target, checkpoint_path, source_fingerprint, lease.renew
             )
-            verify_target(players, target)
+            verify_target(players, target, lease.renew)
             print(json.dumps({"copiedOrVerified": migrated, "verified": True}))
 
 

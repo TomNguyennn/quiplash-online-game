@@ -10,8 +10,8 @@ const { configureSessions } = require('./server/src/modules/session-config');
 const { createSessionRoutes, readSessionToken } = require('./server/src/modules/session-routes');
 const { createRoomRoutes } = require('./server/src/modules/room-routes');
 const { createRateLimiter, rateLimitKey, RATE_LIMITS } = require('./server/src/modules/rate-limiter');
+const telemetry = require('./server/src/modules/telemetry');
 const configuration = configureSessions();
-app.get('/healthz', (_request, response) => response.status(200).json({ ok: true }));
 let rateLimiter;
 let pubClient;
 let subClient;
@@ -19,13 +19,18 @@ let redisReady = Promise.resolve();
 if (process.env.REDIS_URL) {
   const { createClient } = require('redis');
   pubClient = createClient({ url: process.env.REDIS_URL });
+  pubClient.on('error', error => console.error('Redis rate limiter error:', error.message));
   rateLimiter = createRateLimiter(pubClient);
   subClient = pubClient.duplicate();
+  subClient.on('error', error => console.error('Redis Socket.IO adapter error:', error.message));
 } else if (process.env.NODE_ENV === 'production') {
   throw new Error('REDIS_URL is required in production for shared rate limits and Socket.IO broadcasts.');
 }
 app.use('/auth', createSessionRoutes({ ...configuration, auth: require('./server/src/modules/auth-service'), rateLimiter }));
 app.use('/rooms', createRoomRoutes({ ...configuration, rateLimiter }));
+app.get('/healthz', (_request, response) => response.status(
+  pubClient && (!pubClient.isReady || !subClient.isReady) ? 503 : 200,
+).json({ ok: !pubClient || pubClient.isReady && subClient.isReady }));
 
 //Setup socket.io
 const server = require('http').Server(app);
@@ -55,8 +60,15 @@ io.use((socket, next) => {
     socket.data.session = session;
     try {
       if (rateLimiter) {
-        const result = await rateLimiter(rateLimitKey('game-command', session.playerId), RATE_LIMITS.gameCommand);
+        const joiningRoom = packet[0] === 'game:room:join';
+        const result = await rateLimiter(rateLimitKey(
+          joiningRoom ? 'room-join' : 'game-command', session.id,
+        ), joiningRoom ? RATE_LIMITS.roomJoin : RATE_LIMITS.gameCommand);
         if (!result.allowed) {
+          telemetry.record('rate_limit', {
+            operation: joiningRoom ? 'room_join' : 'game_command', outcome: 'throttled',
+            statusCode: 429, retryAfterMs: result.retryAfterMs,
+          });
           const acknowledge = packet[packet.length - 1];
           if (typeof acknowledge === 'function') {
             acknowledge({ ok: false, statusCode: 429,
@@ -77,6 +89,30 @@ io.use((socket, next) => {
       return;
     }
     proceed();
+  });
+  next();
+});
+io.of('/display').use((socket, next) => {
+  socket.use(async (packet, proceed) => {
+    if (packet[0] !== 'display:room:join' || !rateLimiter) return proceed();
+    try {
+      const result = await rateLimiter(rateLimitKey('display-room-join', socket.handshake.address), RATE_LIMITS.roomJoin);
+      if (result.allowed) return proceed();
+      telemetry.record('rate_limit', {
+        operation: 'display_room_join', outcome: 'throttled', statusCode: 429,
+        retryAfterMs: result.retryAfterMs,
+      });
+      const acknowledge = packet[packet.length - 1];
+      if (typeof acknowledge === 'function') {
+        acknowledge({ ok: false, statusCode: 429, message: 'Too many attempts. Please retry later.' });
+      }
+    } catch {
+      const acknowledge = packet[packet.length - 1];
+      if (typeof acknowledge === 'function') {
+        acknowledge({ ok: false, statusCode: 503, message: 'Shared rate limiting is unavailable. Please retry.' });
+      }
+      else proceed(new Error('Shared rate limiting is unavailable.'));
+    }
   });
   next();
 });

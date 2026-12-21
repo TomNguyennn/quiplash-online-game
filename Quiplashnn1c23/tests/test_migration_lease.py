@@ -67,6 +67,30 @@ class MigrationLeaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "create a new migration version"):
             changed.acquire()
 
+    def test_rejects_a_changed_source_for_an_existing_version(self):
+        CosmosMigrationLease(self.container, "players_v1", "abc", "source-a").acquire()
+        self.container.documents["lock:players_v1"]["leaseExpiresAt"] = 0
+
+        with self.assertRaisesRegex(ValueError, "source changed"):
+            CosmosMigrationLease(self.container, "players_v1", "abc", "source-b").acquire()
+
+    def test_status_includes_the_source_fingerprint(self):
+        CosmosMigrationLease(self.container, "rooms_v1", "def", "source-snapshot",
+                             {"target": "rooms_by_id"}).acquire()
+        status = read_migration_status(self.container, "rooms_v1")
+
+        self.assertEqual("source-snapshot", status["sourceFingerprint"])
+        self.assertEqual({"target": "rooms_by_id"}, status["inputs"])
+
+    def test_rejects_a_changed_target_for_an_existing_version(self):
+        CosmosMigrationLease(self.container, "rooms_v1", "def", "source",
+                             {"target": "rooms_by_id"}).acquire()
+        self.container.documents["lock:rooms_v1"]["leaseExpiresAt"] = 0
+
+        with self.assertRaisesRegex(ValueError, "target or environment changed"):
+            CosmosMigrationLease(self.container, "rooms_v1", "def", "source",
+                                 {"target": "rooms_by_code"}).acquire()
+
     def test_status_reports_a_migration_that_has_not_started(self):
         self.assertEqual(
             {"migrationId": "rooms_v1", "status": "not_started"},

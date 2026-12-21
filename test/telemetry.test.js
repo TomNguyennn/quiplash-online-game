@@ -24,3 +24,10 @@ test('structured telemetry keeps safe operation data and drops identifying value
   assert.equal('username' in event, false);
   assert.equal('token' in event, false);
 });
+
+test('structured telemetry retains safe HTTP route names', context => {
+  let output;
+  context.mock.method(console, 'info', value => { output = value; });
+  record('api_request', { operation: 'POST:/rooms/ABCD/join', statusCode: 200 });
+  assert.equal(JSON.parse(output).operation, 'POST:/rooms/ABCD/join');
+});

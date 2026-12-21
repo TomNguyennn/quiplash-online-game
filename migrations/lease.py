@@ -41,14 +41,19 @@ def read_migration_status(container, migration_id):
         "status": status,
         "leaseExpiresAt": expires_at,
         "checksum": document.get("checksum"),
+        **({"sourceFingerprint": document["sourceFingerprint"]}
+           if document.get("sourceFingerprint") else {}),
+        **({"inputs": document["inputs"]} if document.get("inputs") else {}),
     }
 
 
 class CosmosMigrationLease:
-    def __init__(self, container, migration_id, checksum):
+    def __init__(self, container, migration_id, checksum, source_fingerprint=None, inputs=None):
         self.container = container
         self.migration_id = migration_id
         self.checksum = checksum
+        self.source_fingerprint = source_fingerprint
+        self.inputs = inputs
         self.document_id = f"lock:{migration_id}"
         self.owner = str(uuid.uuid4())
         self.last_renewed_at = 0
@@ -69,6 +74,8 @@ class CosmosMigrationLease:
                         "owner": self.owner,
                         "leaseExpiresAt": int(time.time()) + LEASE_SECONDS,
                         "checksum": self.checksum,
+                        "sourceFingerprint": self.source_fingerprint,
+                        "inputs": self.inputs,
                         "status": "running",
                     })
                     self.last_renewed_at = int(time.time())
@@ -79,12 +86,18 @@ class CosmosMigrationLease:
                 raise ValueError(
                     "Migration code changed after this version acquired a lock; create a new migration version"
                 )
+            if document.get("sourceFingerprint") not in (None, self.source_fingerprint):
+                raise ValueError("Migration source changed after this version acquired a lock")
+            if document.get("inputs") not in (None, self.inputs):
+                raise ValueError("Migration target or environment changed after this version acquired a lock")
             if document.get("owner") and document.get("leaseExpiresAt", 0) > int(time.time()):
                 raise RuntimeError(f"Migration {self.migration_id} is already running")
             document.update({
                 "owner": self.owner,
                 "leaseExpiresAt": int(time.time()) + LEASE_SECONDS,
                 "checksum": self.checksum,
+                "sourceFingerprint": self.source_fingerprint,
+                "inputs": self.inputs,
                 "status": "running",
             })
             try:
@@ -100,9 +113,9 @@ class CosmosMigrationLease:
         from azure.cosmos.exceptions import CosmosHttpResponseError
 
         current_time = int(time.time())
+        document = self._read_owned_document()
         if current_time - self.last_renewed_at < RENEWAL_INTERVAL_SECONDS:
             return
-        document = self._read_owned_document()
         document["leaseExpiresAt"] = current_time + LEASE_SECONDS
         try:
             self._replace(document)
@@ -150,8 +163,8 @@ class CosmosMigrationLease:
 
 
 @contextmanager
-def migration_lease(container, migration_id, checksum):
-    lease = CosmosMigrationLease(container, migration_id, checksum)
+def migration_lease(container, migration_id, checksum, source_fingerprint=None, inputs=None):
+    lease = CosmosMigrationLease(container, migration_id, checksum, source_fingerprint, inputs)
     lease.acquire()
     try:
         yield lease

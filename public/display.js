@@ -18,15 +18,22 @@ const displayApp = new Vue({
     joinRoom() {
       this.joining = true;
       this.message = '';
-      displaySocket.emit('display:room:join', { code: this.roomCode.toUpperCase() }, result => {
+      displaySocket.timeout(10000).emit('display:room:join', { code: this.roomCode.toUpperCase() }, (error, result) => {
         this.joining = false;
-        if (!result?.ok) this.message = result?.message || 'Could not join room.';
+        if (error || !result?.ok) this.message = result?.message || 'Could not join room. Retry.';
         else this.roomCode = result.code;
+      });
+    },
+    rejoinRoom() {
+      if (!this.roomCode) return;
+      displaySocket.timeout(10000).emit('display:room:join', { code: this.roomCode }, (error, result) => {
+        if (error || !result?.ok) this.message = result?.message || 'Could not reconnect to room.';
       });
     },
   },
 });
 const displaySocket = io('/display', { transports: ['websocket'] });
 displaySocket.on('disconnect', () => { displayApp.connected = false; });
+displaySocket.on('connect', () => displayApp.rejoinRoom());
 displaySocket.on('connect_error', () => { displayApp.connected = false; });
 displaySocket.on('display:state', state => { displayApp.game = state; displayApp.connected = true; });

@@ -7,10 +7,14 @@ const submitPrompt = require('../server/src/modules/submit-prompt');
 test('returns the backend operation ID and status for a completed prompt', async context => {
   const originalEnvironment = {
     BACKEND: process.env.BACKEND,
+    AZURE_FUNCTIONS_ENDPOINT: process.env.AZURE_FUNCTIONS_ENDPOINT,
+    AZURE_FUNCTIONS_ENDPOINT: process.env.AZURE_FUNCTIONS_ENDPOINT,
     AZURE_FUNCTION_API_KEY: process.env.AZURE_FUNCTION_API_KEY,
     SERVICE_IDENTITY_SECRET: process.env.SERVICE_IDENTITY_SECRET,
   };
   process.env.BACKEND = 'https://functions.example.test/api';
+  process.env.AZURE_FUNCTIONS_ENDPOINT = 'https://functions.example.test/api';
+  process.env.AZURE_FUNCTIONS_ENDPOINT = 'https://functions.example.test/api';
   process.env.AZURE_FUNCTION_API_KEY = 'function-key';
   process.env.SERVICE_IDENTITY_SECRET = 'a'.repeat(40);
   context.after(() => {
@@ -42,10 +46,12 @@ test('returns the backend operation ID and status for a completed prompt', async
 test('polls the same durable translation operation until it completes', async context => {
   const originalEnvironment = {
     BACKEND: process.env.BACKEND,
+    AZURE_FUNCTIONS_ENDPOINT: process.env.AZURE_FUNCTIONS_ENDPOINT,
     AZURE_FUNCTION_API_KEY: process.env.AZURE_FUNCTION_API_KEY,
     SERVICE_IDENTITY_SECRET: process.env.SERVICE_IDENTITY_SECRET,
   };
   process.env.BACKEND = 'https://functions.example.test/api';
+  process.env.AZURE_FUNCTIONS_ENDPOINT = 'https://functions.example.test/api';
   process.env.AZURE_FUNCTION_API_KEY = 'function-key';
   process.env.SERVICE_IDENTITY_SECRET = 'a'.repeat(40);
   context.after(() => {

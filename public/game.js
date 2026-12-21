@@ -93,13 +93,13 @@ var app = new Vue({
                     sessionStorage.removeItem(operation.storageKey);
                 }
                 try {
-                    const response = await fetch('/auth/logout', { method: 'POST', headers: {
+                    const response = await fetch('/auth/logout', { method: 'POST', signal: AbortSignal.timeout(10000), headers: {
                         'X-Quiplash-Request': '1', 'Idempotency-Key': logoutOperation.key,
                     } });
                     if (response.ok || (response.status >= 400 && response.status < 500)) {
                         sessionStorage.removeItem(logoutOperation.storageKey);
                     }
-                }
+                } catch {}
                 finally { leavingSocket.disconnect(); }
             });
         },
@@ -131,14 +131,12 @@ var app = new Vue({
             const operationKey = this.operationKey(event, payload);
             if (this.pendingOperations[operationKey]) return;
             this.$set(this.pendingOperations, operationKey, true);
-            const phase = this.game.phase;
             const sessionVersion = this.sessionVersion;
             const scope = payload.promptId || `${this.roomCode}:${this.game.round}`;
             const operation = getIdempotencyKey(event, scope);
             socket.timeout(30000).emit(event, { ...payload, idempotencyKey: operation.key }, (error, result) => {
                 if (this.hasQuit || sessionVersion !== this.sessionVersion) return;
                 this.$delete(this.pendingOperations, operationKey);
-                if (phase !== this.game.phase && !(this.game.phase === 'game-over' && (error || !result?.ok))) return;
                 const response = error ? { ok: false, message: 'Request timed out. Please retry.' } : result;
                 const changedInputConflict = response?.message?.includes('different input');
                 const definitiveClientError = response?.statusCode >= 400 && response.statusCode < 500 && response.statusCode !== 409;
@@ -163,7 +161,7 @@ var app = new Vue({
             const operation = getIdempotencyKey(`auth:${action}`, this.username.toLowerCase());
             try {
                 const response = await fetch('/auth/' + action, {
-                    method: 'POST', headers: {
+                    method: 'POST', signal: AbortSignal.timeout(10000), headers: {
                         'Content-Type': 'application/json', 'X-Quiplash-Request': '1',
                         'Idempotency-Key': operation.key,
                     },
@@ -193,7 +191,7 @@ var app = new Vue({
             this.roomMessage = 'Connecting to room…';
             const operation = getIdempotencyKey('http:room', `${method}:${url}`);
             try {
-                const response = await fetch(url, { method, headers: {
+                const response = await fetch(url, { method, signal: AbortSignal.timeout(10000), headers: {
                     'X-Quiplash-Request': '1', 'Idempotency-Key': operation.key,
                 } });
                 const result = await response.json();
@@ -281,7 +279,7 @@ function connect() {
         app.recoveryPending = true;
         app.recoveryMessage = '';
         try {
-            const response = await fetch('/auth/session');
+            const response = await fetch('/auth/session', { signal: AbortSignal.timeout(10000) });
             if (!response.ok) {
                 app.recoveryPending = false;
                 app.recoveryMessage = 'Your session expired. Log in to rejoin.';
@@ -346,7 +344,7 @@ setInterval(async () => {
     if (!app.authenticated || app.hasQuit) return;
     const operation = getIdempotencyKey('auth:refresh', app.username.toLowerCase());
     try {
-        const response = await fetch('/auth/refresh', { method: 'POST', headers: {
+        const response = await fetch('/auth/refresh', { method: 'POST', signal: AbortSignal.timeout(10000), headers: {
             'X-Quiplash-Request': '1', 'Idempotency-Key': operation.key,
         } });
         if (response.ok) {

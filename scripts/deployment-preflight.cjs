@@ -32,7 +32,7 @@ function isSecureWebUrl(value) {
 function isValidApplicationOrigin(value) {
   try {
     const origin = new URL(value);
-    return (origin.origin === value) && (origin.protocol === 'https:' || origin.protocol === 'http:');
+    return origin.origin === value && origin.protocol === 'https:';
   } catch {
     return false;
   }
@@ -54,7 +54,6 @@ function findInvalidValues(environment) {
   if (environment.SERVICE_IDENTITY_SECRET && Buffer.byteLength(environment.SERVICE_IDENTITY_SECRET, 'utf8') < 32) {
     invalid.push('SERVICE_IDENTITY_SECRET (must be at least 32 bytes)');
   }
-  console.log('APP_ORIGIN:', environment.APP_ORIGIN);
   if (environment.APP_ORIGIN && !isValidApplicationOrigin(environment.APP_ORIGIN)) {
     invalid.push('APP_ORIGIN (must be an exact HTTPS origin)');
   }

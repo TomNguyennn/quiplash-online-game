@@ -27,6 +27,10 @@ test('serves the branded game and separate shared display', async () => {
     assert.match(await display.text(), /\/static\/display.js/);
     const displayScript = await (await fetch(base + '/static/display.js')).text();
     assert.match(displayScript, /io\('\/display', \{ transports: \['websocket'\] \}\)/);
+    assert.match(displayScript, /displaySocket\.on\('connect', \(\) => displayApp\.rejoinRoom\(\)\)/);
+    assert.match(displayScript, /timeout\(10000\)/);
+    assert.match(gameScript, /signal: AbortSignal\.timeout\(10000\)/);
+    assert.match(gameScript, /callback\(response\)/);
     assert.equal((await fetch(base + '/static/assets/Screenshot%202026-12-04%20045433.png')).status, 200);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
@@ -52,6 +56,19 @@ test('game and display namespaces connect over WebSocket', async () => {
         });
       });
     }
+    const rejectedSocket = new WebSocket(`ws://localhost:${server.address().port}/socket.io/?EIO=4&transport=websocket`, {
+      headers: { Origin: 'https://invalid.example' },
+    });
+    await new Promise((resolve, reject) => {
+      rejectedSocket.on('unexpected-response', (_request, response) => {
+        assert.notEqual(response.statusCode, 101);
+        resolve();
+      });
+      rejectedSocket.on('error', resolve);
+      rejectedSocket.on('open', () => reject(new Error('Socket.IO accepted an untrusted Origin')));
+    });
+    rejectedSocket.close();
+    sockets.push(rejectedSocket);
   } finally {
     sockets.forEach(socket => socket.close());
     await new Promise(resolve => server.close(resolve));

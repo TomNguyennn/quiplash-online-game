@@ -1,6 +1,6 @@
 # Quiplash by Tom
 
-Run `npm install` and `npm start`, then open `http://localhost:8080`. Set `BACKEND` to your Azure Function App HTTPS URL and `AZURE_FUNCTION_API_KEY` to its Function key in `.env`. Configure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_MODEL` (the Azure deployment name), and `AZURE_OPENAI_API_VERSION` for prompt generation through the Azure OpenAI SDK. Set `PORT` to change the game server port.
+Run `npm install` and `npm start`, then open `http://localhost:8080`. Set `AZURE_FUNCTIONS_ENDPOINT` to your Azure Function App HTTPS URL and `AZURE_FUNCTION_API_KEY` to its Function key in `.env`. Configure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_MODEL` (the Azure deployment name), and `AZURE_OPENAI_API_VERSION` for prompt generation through the Azure OpenAI SDK. Set `PORT` to change the game server port.
 
 Participants register and log in through same-origin HTTP endpoints. An `HttpOnly` session cookie authenticates Socket.IO and room APIs. After login, a user can create one room per session or join by its six-character code. A room assigns up to eight players; later arrivals become audience. Cosmos stores each room snapshot and uses ETags to reject stale writes. Disconnect recovery lasts five minutes. The server acknowledges game commands only after the room snapshot is saved.
 
@@ -10,15 +10,48 @@ Run `node --test test/auth-lobby.test.js` for the auth and lobby checks.
 
 The existing project is `comp3207-quiplash-516020`, in `europe-west2`. Do not create another project or App Engine application. The GAE Flexible custom runtime uses the repository Dockerfile, nginx on port 8080, and two Node workers on internal ports 8081 and 8082. Use Node 26 locally.
 
-Run `npm ci` and `npm test`. On PowerShell systems that block npm.ps1, use `npm.cmd`.
+Run `npm ci` and `npm test`. The test command preloads `scripts/node-test-env.cjs`, which supplies non-production fixtures so host `.env` values and Redis are not needed. On PowerShell systems that block npm.ps1, use `npm.cmd`.
+
+The Python Function dependencies are locked in `Quiplashnn1c23/requirements.lock` with hashes for Python 3.14. The local version is declared in `Quiplashnn1c23/.python-version`. Sync the lock and run the suite with:
+
+```sh
+uv pip sync Quiplashnn1c23/requirements.lock --python .venv/bin/python --require-hashes
+.venv/bin/python -m unittest discover -s Quiplashnn1c23/tests
+```
+
+On Windows, replace `.venv/bin/python` with `.venv\Scripts\python.exe`.
+
+Configure the Azure Function App language stack as Python 3.14 on a supported hosting plan. The repository cannot verify the runtime currently selected in Azure; confirm it in the Function App configuration before deployment. See [Azure Functions runtime versions](https://learn.microsoft.com/en-us/azure/azure-functions/functions-versions).
 
 The current configuration is for local testing. `.env` is excluded from deployment. Before deploying, supply every value checked by `npm run deploy:preflight` to the GAE runtime, and configure the same `SERVICE_IDENTITY_SECRET` in the Azure Function App settings. Keep credentials out of Git. Production startup fails if `REDIS_URL` is missing because shared rate limits and Socket.IO broadcasts depend on it. A deployed service cannot reach the tester on your computer through `localhost:8181`.
 
 For GAE Flexible, Google Cloud Memorystore for Redis can provide the shared Redis service. Create it in the app's region on an authorized VPC, set `network.name` in `app.yaml` to that VPC, and set `REDIS_URL=redis://<PRIVATE_IP>:<PORT>` from the instance connection details. GAE Flexible can reach Memorystore on that network without a Serverless VPC Access connector. Confirm connectivity from both Node workers before deployment acceptance. The private IP and port are deployment settings, not Redis credentials.
 
-Store signing keys, Azure keys, the Cosmos connection string, and the Redis URL in Google Secret Manager. Give the GAE runtime service account `roles/secretmanager.secretAccessor` on only the required secrets. This repository does not yet fetch those secrets into `process.env`; merely creating them in Secret Manager or setting them in a local `.env` does not configure a deployed version. Add a startup secret-loading step and verify the deployed process receives the values before treating F11 as complete. Do not put secret values in `app.yaml` or the image.
+For this project, select `comp3207-quiplash-516020` and `europe-west2`. Check the current App Engine network (the default is `default` when `network.name` is omitted), then create a Basic instance for development or Standard for availability:
 
-For a future startup loader, use Application Default Credentials from the GAE version service account and read explicit secret versions. Grant access per secret, keep values in memory, and never log them. The Cloud CLI deployment identity and the runtime service account are different principals: deploying a version does not grant that version access to secrets.
+```sh
+gcloud config set project comp3207-quiplash-516020
+gcloud redis instances create quiplash-redis --region=europe-west2 --size=1 --network=default --tier=basic
+gcloud redis instances describe quiplash-redis --region=europe-west2
+```
+
+Use the returned `host` and `port` as `REDIS_URL=redis://HOST:PORT`. For authenticated or TLS Redis, enable the corresponding Memorystore feature and configure the URL/client options to match; this app currently creates a standard Redis client from `REDIS_URL` and has no separate TLS/auth setting. Redis is private, so deploy GAE on the same authorized VPC. Memorystore defaults to Basic if `--tier` is omitted; Basic has no replica failover.
+
+Create one Secret Manager secret per sensitive value (for example `SESSION_JWT_SECRET`, `SERVICE_IDENTITY_SECRET`, `AZURE_FUNCTION_API_KEY`, `AZURE_OPENAI_API_KEY`, `AZURE_COSMOS_DB_CONNECTION_STRING`, and `REDIS_URL`). Enable Secret Manager API, create each value without putting it in shell history, then grant the App Engine runtime service account access only to those secrets:
+
+```sh
+gcloud services enable secretmanager.googleapis.com
+printf %s "$SECRET_VALUE" | gcloud secrets create SECRET_ID --data-file=-
+gcloud secrets add-iam-policy-binding SECRET_ID \
+  --member="serviceAccount:GAE_RUNTIME_SERVICE_ACCOUNT" \
+  --role="roles/secretmanager.secretAccessor"
+```
+
+Repeat `gcloud secrets create` for each secret ID, or add a new version with `gcloud secrets versions add SECRET_ID --data-file=-`. The service account is the version's runtime identity, not necessarily the account running `gcloud app deploy`. Set `SECRET_MANAGER_BINDINGS` to a JSON object mapping environment variable names to secret resource names, for example `{"SESSION_JWT_SECRET":"projects/PROJECT_ID/secrets/session-jwt","REDIS_URL":"projects/PROJECT_ID/secrets/redis-url"}`. Startup reads each `latest` version into the named environment variable before launching either Node worker. `npm start` uses the same loader; with no bindings, local `.env` values are used as usual. Store nonsecret settings (`DATABASE_NAME`, `APP_ORIGIN`, `AZURE_FUNCTIONS_ENDPOINT`, `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_MODEL`, and `AZURE_OPENAI_API_VERSION`) as deployment environment variables.
+
+Store signing keys, Azure keys, the Cosmos connection string, and the Redis URL in Google Secret Manager. Give the GAE runtime service account `roles/secretmanager.secretAccessor` on only the required secrets. Do not put secret values in `app.yaml` or the image.
+
+The startup loader in `scripts/start.js` uses Application Default Credentials from the GAE runtime service account to read the configured `latest` versions into process memory before launching either Node worker. Grant access per secret and never log secret values. The Cloud CLI deployment identity and runtime service account are different principals: deploying a version does not grant that version access to secrets.
 
 `npm run gdeploy` runs `npm run deploy:preflight` before `gcloud app deploy`. The preflight checks required runtime variable names, URL schemes, and minimum secret lengths without printing secret values. It cannot verify Azure-side secret parity, Cosmos access, Redis connectivity, or the GAE image; those require the deployment environment.
 
@@ -43,7 +76,7 @@ Prompt moderation also requires an idempotency key. It stores a fingerprinted op
 ### Local configuration
 
 ```env
-BACKEND=https://YOUR-FUNCTION-APP.azurewebsites.net
+AZURE_FUNCTIONS_ENDPOINT=https://YOUR-FUNCTION-APP.azurewebsites.net
 AZURE_FUNCTION_API_KEY=your-function-key
 SERVICE_IDENTITY_SECRET=at-least-32-random-bytes-shared-with-function-app
 AZURE_COSMOS_DB_CONNECTION_STRING=your-cosmos-connection-string
@@ -57,7 +90,7 @@ AZURE_OPENAI_MODEL=your-deployment-name
 AZURE_OPENAI_API_VERSION=your-supported-api-version
 ```
 
-Run `npm start` (or `npm.cmd start` in PowerShell). Restart after editing `.env`. Remote backend requests require HTTPS and send `AZURE_FUNCTION_API_KEY` in the `x-functions-key` header, never in the URL. Prompt creation and score awards also require a timestamped HMAC signature over the route, request body, username, and idempotency key. Set the same `SERVICE_IDENTITY_SECRET` in Node and the Azure Function App; never send it to the browser. This Function App uses an empty route prefix; do not append `/api`. For local tester use, set `BACKEND=http://localhost:8181`; loopback requests receive no Function key. Supply runtime values securely; `.env` is not deployed and keys must not be committed.
+Run `npm start` (or `npm.cmd start` in PowerShell). Restart after editing `.env`. Remote backend requests require HTTPS and send `AZURE_FUNCTION_API_KEY` in the `x-functions-key` header, never in the URL. Prompt creation and score awards also require a timestamped HMAC signature over the route, request body, username, and idempotency key. Set the same `SERVICE_IDENTITY_SECRET` in Node and the Azure Function App; never send it to the browser. This Function App uses an empty route prefix; do not append `/api`. For local tester use, set `AZURE_FUNCTIONS_ENDPOINT=http://localhost:8181`; loopback requests receive no Function key. Supply runtime values securely; `.env` is not deployed and keys must not be committed.
 # Shared display
 
 Open `/display` on a projector or shared screen, then enter the room code to follow that room. The display needs no login and does not occupy a player slot. Players use `/` on their own devices.
