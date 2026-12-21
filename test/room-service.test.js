@@ -207,6 +207,27 @@ test('room snapshots carry the ETag used for the next conditional save', async (
   assert.deepEqual(container.room.gameState, { phase: 'answers' });
 });
 
+test('an aged room finishes its current game, then closes for one day', async () => {
+  const container = createRoomCollection();
+  const rooms = createRoomService(container);
+  const room = await rooms.create({ id: 'host-session' });
+  const stored = container.rooms.get(room.code);
+  stored.createdAt = Date.now() - 24 * 60 * 60 * 1000 - 1;
+  stored.lastGameActionAt = Date.now();
+  stored.state.players = [{ id: 'host-session', username: 'Alice', connected: true }];
+  stored.gameState = { phase: 'answers', players: [{ id: 'host-session', username: 'Alice', connected: true }], audience: [] };
+
+  assert.equal((await rooms.loadGameState(room.code)).state.roomReadyForNewGame, false);
+  await rooms.expireReservations(room.code);
+  assert.equal(container.rooms.get(room.code).closedAt, undefined);
+
+  container.rooms.get(room.code).gameState.phase = 'game-over';
+  await rooms.expireReservations(room.code);
+  assert.equal(container.rooms.get(room.code).ttl, 24 * 60 * 60);
+  await assert.rejects(rooms.join(room.code, { id: 'new-player', username: 'Bobby' }),
+    { statusCode: 410 });
+});
+
 test('pending score work has one ETag-protected worker lease and expired workers are fenced', async () => {
   const container = createRoomCollection();
   const rooms = createRoomService(container);

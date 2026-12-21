@@ -9,7 +9,7 @@ from service_identity_fixtures import SERVICE_IDENTITY_SECRET, signed_identity_h
 from async_test_helpers import run_async
 
 import azure.functions as func
-from azure.cosmos.exceptions import CosmosHttpResponseError
+from azure.cosmos.exceptions import CosmosBatchOperationError, CosmosHttpResponseError
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -88,7 +88,11 @@ class UpdatePlayerTests(unittest.TestCase):
 
         self.assertEqual(200, response.status_code)
         self.assertEqual("luisx", self.container.read_item.call_args.kwargs["partition_key"])
-        self.assertEqual("luisx", self.container.replace_item.call_args.kwargs["body"]["username"].lower())
+        operations = self.container.execute_item_batch.call_args.args[0]
+        self.assertEqual("luisx", self.container.execute_item_batch.call_args.kwargs["partition_key"])
+        self.assertEqual("luisx", operations[0][1][0]["normalized_username"])
+        self.assertEqual("Luisx", operations[1][1][1]["username"])
+        self.assertNotIn("score-operation-0001", operations[1][1][1]["score_awards"])
 
     def test_accepts_zero_increments(self):
         response = self.update_player(self.request({
@@ -201,6 +205,38 @@ class UpdatePlayerTests(unittest.TestCase):
 
         self.assertEqual(409, response.status_code)
         self.container.replace_item.assert_not_called()
+
+    def test_normalized_award_replay_keeps_the_total_and_one_history_item(self):
+        player = {
+            "id": "player-id", "username": "Luisx", "normalized_username": "luisx",
+            "games_played": 0, "total_score": 0, "score_awards": {}, "_etag": "v1",
+        }
+        awards = {}
+
+        def read_item(*, item, partition_key):
+            self.assertEqual("luisx", partition_key)
+            return dict(player) if item == "player-id" else awards[item]
+
+        def execute_item_batch(operations, *, partition_key):
+            award = operations[0][1][0]
+            if award["id"] in awards:
+                raise CosmosBatchOperationError(status_code=409, message="Duplicate award", headers={})
+            awards[award["id"]] = award
+            player.update(operations[1][1][1])
+
+        self.container.read_item.side_effect = read_item
+        self.container.execute_item_batch.side_effect = execute_item_batch
+        payload = {"username": "Luisx", "add_to_games_played": 1, "add_to_score": 10}
+
+        with patch.dict(os.environ, {"PlayerPartitionKeyPath": "/normalized_username"}):
+            first = self.update_player(self.request(payload))
+            retry = self.update_player(self.request(payload))
+
+        self.assertEqual(200, first.status_code)
+        self.assertEqual(200, retry.status_code)
+        self.assertEqual(10, player["total_score"])
+        self.assertEqual(1, len(awards))
+        self.assertEqual(10, next(iter(awards.values()))["score"])
 
     def test_returns_server_error_when_cosmos_fails(self):
         self.container.query_items.side_effect = CosmosHttpResponseError(

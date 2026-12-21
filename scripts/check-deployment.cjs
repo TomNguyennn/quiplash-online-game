@@ -43,7 +43,7 @@ function checkSocket(origin, expectedStatus = 101) {
 async function main() {
   await checkPages();
   await checkSocket(new URL(baseUrl).origin);
-  await checkSocket('https://invalid.example', 403);
+  await checkSocket('https://invalid.example', 400);
   console.log('Allowed and rejected Socket.IO Origin checks passed.');
 }
 

@@ -10,6 +10,9 @@ const ROOM_CODE_SPACE = CODE_ALPHABET.length ** 6;
 const RECONNECT_WINDOW_MS = 5 * 60 * 1000;
 const SCORE_PERSISTENCE_LEASE_MS = 5 * 60 * 1000;
 const ROUND_PREPARATION_LEASE_MS = 5 * 60 * 1000;
+const ROOM_LIFETIME_MS = 24 * 60 * 60 * 1000;
+const ROOM_IDLE_GRACE_MS = 30 * 60 * 1000;
+const NEW_GAME_ROOM_SIZE_BYTES = 512 * 1024;
 
 function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
   if (!['/code', '/roomId'].includes(partitionKeyPath)) {
@@ -75,7 +78,8 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
       const room = await this.findByCode(code);
       if (!room) return undefined;
       if (!room.state?.players?.length && !room.state?.audience?.length) {
-        return { state: room.gameState, etag: room._etag };
+        const gameState = room.gameState || createGameState();
+        return { state: withRoomAvailability(gameState, room), etag: room._etag };
       }
       const gameState = room.gameState || createGameState();
       gameState.scores ||= {};
@@ -87,11 +91,12 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
           if (role === 'players') gameState.scores[member.username] ||= 0;
         }
       }
-      return { state: gameState, etag: room._etag };
+      return { state: withRoomAvailability(gameState, room), etag: room._etag };
     },
     async saveGameState(code, gameState, expectedEtag) {
       const room = await this.findByCode(code);
       if (!room) throw Object.assign(new Error('Room not found.'), { statusCode: 404 });
+      if (room.closedAt) throw Object.assign(new Error('This room has closed.'), { statusCode: 410 });
       if (!expectedEtag || room._etag !== expectedEtag) {
         telemetry.record('database_conflict', {
           operation: 'room_snapshot', outcome: 'rejected', statusCode: 409,
@@ -99,6 +104,7 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
         throw Object.assign(new Error('Room state changed; reload before retrying.'), { statusCode: 409 });
       }
       room.gameState = gameState;
+      room.lastGameActionAt = Date.now();
       synchronizeMembership(room, gameState);
       try {
         const { resource } = await container.item(room.id, partitionKey(room))
@@ -195,6 +201,10 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
         const room = await this.findByCode(code);
         if (!room) throw Object.assign(new Error('Room not found.'), { statusCode: 404 });
         if (room.closedAt) throw Object.assign(new Error('This room has closed.'), { statusCode: 410 });
+        if (Date.now() - room.createdAt >= ROOM_LIFETIME_MS && !room.state.players.some(
+          member => member.id === (identity.playerId || identity.id))) {
+          throw Object.assign(new Error('This room is ending; create a new room.'), { statusCode: 410 });
+        }
         if (room.gameState) synchronizeMembership(room, room.gameState);
         const members = [...room.state.players, ...room.state.audience];
         const memberId = identity.playerId || identity.id;
@@ -268,13 +278,18 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
           : typeof member.reconnectDeadline === 'number' && member.reconnectDeadline <= now);
         const abandonedCreation = members.length === 0 && !room.closedAt &&
           room.createdAt && room.createdAt <= now - 10 * 60 * 1000;
-        if (!expired.length && !abandonedCreation) return room;
+        const pastLifetime = room.createdAt && now - room.createdAt >= ROOM_LIFETIME_MS;
+        const gamePhase = room.gameState?.phase || room.state.phase;
+        const gameFinished = gamePhase === 'lobby' || gamePhase === 'game-over';
+        const gameIdle = now - (room.lastGameActionAt || room.createdAt) >= ROOM_IDLE_GRACE_MS;
+        const closeAgedRoom = pastLifetime && (gameFinished || gameIdle);
+        if (!expired.length && !abandonedCreation && !closeAgedRoom) return room;
         room.membershipOperations ||= {};
         for (const member of expired) recordReservationExpiry(room, member);
         expireGameMembers(room, expired.map(member => member.username));
         room.state.players = room.state.players.filter(member => !expired.includes(member));
         room.state.audience = room.state.audience.filter(member => !expired.includes(member));
-        if (room.state.players.length + room.state.audience.length === 0 &&
+        if ((closeAgedRoom || room.state.players.length + room.state.audience.length === 0) &&
             !room.gameState?.pendingScorePersistence) {
           room.closedAt = now;
           room.ttl = 24 * 60 * 60;
@@ -310,11 +325,18 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
             WHERE member.connected = false AND member.reconnectDeadline <= @now) OR
           EXISTS(SELECT VALUE member FROM member IN c.gameState.audience
             WHERE member.connected = true AND member.leaseExpiresAt <= @now) OR
+          (NOT IS_DEFINED(c.closedAt) AND c.createdAt <= @maxAge AND
+            (c.gameState.phase IN ('lobby', 'game-over') OR
+              c.lastGameActionAt <= @idleBefore OR
+              (NOT IS_DEFINED(c.lastGameActionAt) AND c.createdAt <= @idleBefore) OR
+              NOT IS_DEFINED(c.gameState))) OR
           (NOT IS_DEFINED(c.closedAt) AND c.createdAt <= @emptyBefore AND
             ARRAY_LENGTH(c.state.players) = 0 AND ARRAY_LENGTH(c.state.audience) = 0)`,
         parameters: [
           { name: '@now', value: now },
           { name: '@emptyBefore', value: now - 10 * 60 * 1000 },
+          { name: '@maxAge', value: now - ROOM_LIFETIME_MS },
+          { name: '@idleBefore', value: now - ROOM_IDLE_GRACE_MS },
         ],
       };
       const { resources } = await container.items.query(query, { maxItemCount: 100 }).fetchAll();
@@ -373,6 +395,17 @@ function createRoomService(container, { partitionKeyPath = '/code' } = {}) {
       throw error;
     }
   }
+}
+
+function withRoomAvailability(gameState, room) {
+  if (typeof room.createdAt === 'number') {
+    gameState.roomReadyForNewGame = !room.closedAt &&
+      Date.now() - room.createdAt < ROOM_LIFETIME_MS &&
+      Buffer.byteLength(JSON.stringify(room)) < NEW_GAME_ROOM_SIZE_BYTES;
+  }
+  if (room.closedAt) gameState.roomClosedAt = room.closedAt;
+  else delete gameState.roomClosedAt;
+  return gameState;
 }
 
 function synchronizeMembership(room, gameState) {

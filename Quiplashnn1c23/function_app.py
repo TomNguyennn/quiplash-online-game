@@ -17,7 +17,7 @@ import httpx
 from azure.core import MatchConditions
 from azure.functions import HttpRequest, HttpResponse
 from azure.cosmos.aio import CosmosClient
-from azure.cosmos.exceptions import CosmosHttpResponseError, CosmosResourceExistsError, CosmosResourceNotFoundError
+from azure.cosmos.exceptions import CosmosBatchOperationError, CosmosHttpResponseError, CosmosResourceExistsError, CosmosResourceNotFoundError
 from dotenv import load_dotenv
 from pydantic import ValidationError
 
@@ -661,16 +661,46 @@ async def update_player(req: HttpRequest) -> HttpResponse:
             }
             updated_player["games_played"] = current_player.get("games_played", 0) + data["add_to_games_played"]
             updated_player["total_score"] = current_player.get("total_score", 0) + data["add_to_score"]
-            updated_player["score_awards"] = {**score_awards, idempotency_key: request_fingerprint}
+            normalized_partition = os.environ.get("PlayerPartitionKeyPath") == "/normalized_username"
+            if not normalized_partition:
+                updated_player["score_awards"] = {**score_awards, idempotency_key: request_fingerprint}
             try:
-                await database_call(
-                    player_container.replace_item,
-                    item=player_id,
-                    body=updated_player,
-                    etag=current_player["_etag"],
-                    match_condition=MatchConditions.IfNotModified,
-                )
+                if normalized_partition:
+                    award = {
+                        "id": f"score-award-{idempotency_key}",
+                        "normalized_username": partition_key,
+                        "operation_type": "score_award",
+                        "request_fingerprint": request_fingerprint,
+                        "score": data["add_to_score"],
+                        "games_played": data["add_to_games_played"],
+                        "awarded_at": int(time.time()),
+                    }
+                    await database_call(player_container.execute_item_batch, [
+                        ("create", (award,)),
+                        ("replace", (player_id, updated_player), {"if_match_etag": current_player["_etag"]}),
+                    ], partition_key=partition_key)
+                else:
+                    await database_call(
+                        player_container.replace_item,
+                        item=player_id,
+                        body=updated_player,
+                        etag=current_player["_etag"],
+                        match_condition=MatchConditions.IfNotModified,
+                    )
                 break
+            except CosmosBatchOperationError as error:
+                if error.status_code == 409:
+                    try:
+                        existing_award = await database_call(
+                            player_container.read_item, item=award["id"], partition_key=partition_key
+                        )
+                    except CosmosResourceNotFoundError:
+                        continue
+                    if existing_award["request_fingerprint"] != request_fingerprint:
+                        return response(False, "Idempotency key was already used for different input.", 409)
+                    return response(True, "OK")
+                if error.status_code != 412:
+                    raise
             except CosmosHttpResponseError as error:
                 if error.status_code not in (409, 412):
                     raise
@@ -678,9 +708,9 @@ async def update_player(req: HttpRequest) -> HttpResponse:
                     "Score persistence conflict; retrying with the latest player ETag "
                     "(attempt %s)", attempt + 1,
                 )
-                if attempt == 7:
-                    logging.warning("Score persistence stopped after repeated ETag conflicts")
-                    return response(False, "Score update conflicted; retry with the same key.", 409)
+            if attempt == 7:
+                logging.warning("Score persistence stopped after repeated ETag conflicts")
+                return response(False, "Score update conflicted; retry with the same key.", 409)
         else:
             return response(False, "Score update conflicted; retry with the same key.", 409)
     except CosmosResourceNotFoundError:
@@ -981,50 +1011,104 @@ async def run_moderation_operation(prompt_ids: list[str], operation_id: str, lea
     })
 
 
+def is_prompt_admin(req: HttpRequest) -> bool:
+    configured = os.environ.get("PROMPT_ADMIN_SECRET", "")
+    supplied = req.headers.get("X-Quiplash-Admin-Secret", "")
+    return len(configured.encode("utf-8")) >= 32 and secrets.compare_digest(configured, supplied)
+
+
+async def prompt_owner(username: str):
+    return await query_first_async(player_container,
+        query="SELECT TOP 1 VALUE c.username FROM c WHERE LOWER(c.username) = @username",
+        parameters=[{"name": "@username", "value": username.casefold()}],
+        enable_cross_partition_query=True,
+    )
+
+
+@app.route("prompt/delete/preview", methods=["post"], auth_level=func.AuthLevel.FUNCTION)
+async def preview_prompt_deletion(req: HttpRequest) -> HttpResponse:
+    if not is_prompt_admin(req):
+        return response(False, "Admin authorization is required.", 403)
+    try:
+        username = req.get_json()["username"]
+        if not isinstance(username, str) or not username.strip():
+            raise ValueError
+        owner = await prompt_owner(username)
+        if owner is None:
+            return response(False, "Player not found.", 404)
+        prompts = await query_all_async(prompt_container,
+            query="SELECT c.id FROM c WHERE c.username = @username AND IS_DEFINED(c.texts) AND IS_DEFINED(c.tags)",
+            parameters=[{"name": "@username", "value": owner}],
+            partition_key=owner,
+        )
+        return json_response({"username": owner, "prompt-ids": [prompt["id"] for prompt in prompts]})
+    except (KeyError, TypeError, ValueError):
+        return response(False, "Invalid request", 400)
+    except CosmosHttpResponseError:
+        logging.exception("Cosmos DB error while previewing prompt deletion")
+        return response(False, "Server error", 500)
+
+
 @app.route("prompt/delete", methods=["post"], auth_level=func.AuthLevel.FUNCTION)
 async def delete_prompts(req: HttpRequest) -> HttpResponse:
+    if not is_prompt_admin(req):
+        return response(False, "Admin authorization is required.", 403)
+    idempotency_key = req.headers.get("Idempotency-Key", "")
+    if not 16 <= len(idempotency_key) <= 128 or not all(
+        character.isalnum() or character in "_-" for character in idempotency_key
+    ):
+        return response(False, "A valid Idempotency-Key is required.", 400)
     try:
         prompt_input = PromptDeleteInput.model_validate(req.get_json())
     except ValueError:
         return response(False, "Invalid request", 400)
 
     try:
-        player = await query_first_async(player_container,
-            query="SELECT TOP 1 VALUE c.username FROM c WHERE LOWER(c.username) = @username",
-            parameters=[
-                {"name": "@username", "value": prompt_input.username.lower()}
-            ],
-            enable_cross_partition_query=True
-        )
-        username = cast(str | None, player)
+        username = await prompt_owner(prompt_input.username)
         if username is None:
-            return response(
-                False,
-                "Player not found so cannot be deleted",
-                404
-            )
-
-        prompts = await query_all_async(prompt_container,
-            query=(
-                "SELECT c.id, c.username FROM c WHERE LOWER(c.username) = @username "
-                "AND IS_DEFINED(c.texts) AND IS_DEFINED(c.tags)"
-            ),
-            parameters=[
-                {"name": "@username", "value": prompt_input.username.lower()}
-            ],
-            enable_cross_partition_query=True
-        )
-        for prompt in prompts:
-            await database_call(
-                prompt_container.delete_item,
-                item=prompt["id"],
-                partition_key=prompt["username"]
-            )
+            return response(False, "Player not found.", 404)
+        operation_id = str(uuid.uuid5(uuid.NAMESPACE_URL,
+            f"quiplash:prompt-delete:{username.casefold()}:{idempotency_key}"))
+        fingerprint = hashlib.sha256(json.dumps({
+            "username": username.casefold(),
+            "prompt_ids": sorted(prompt_input.prompt_ids),
+        }, sort_keys=True).encode("utf-8")).hexdigest()
+        try:
+            operation = await database_call(prompt_container.read_item,
+                item=operation_id, partition_key=username)
+        except CosmosResourceNotFoundError:
+            operation = {
+                "id": operation_id, "username": username,
+                "operation_type": "prompt_delete", "operation_status": "processing",
+                "idempotency_fingerprint": fingerprint, "ttl": 24 * 60 * 60,
+            }
+            try:
+                await database_call(prompt_container.create_item, operation)
+            except CosmosResourceExistsError:
+                operation = await database_call(prompt_container.read_item,
+                    item=operation_id, partition_key=username)
+        if operation["idempotency_fingerprint"] != fingerprint:
+            return response(False, "Idempotency key was already used for different input.", 409)
+        if operation["operation_status"] == "completed":
+            return response(True, f"{len(prompt_input.prompt_ids)} prompts deleted")
+        for prompt_id in prompt_input.prompt_ids:
+            try:
+                prompt = await database_call(prompt_container.read_item,
+                    item=prompt_id, partition_key=username)
+                if "texts" not in prompt or "tags" not in prompt:
+                    return response(False, "Prompt ID is invalid.", 400)
+                await database_call(prompt_container.delete_item,
+                    item=prompt_id, partition_key=username)
+            except CosmosResourceNotFoundError:
+                continue
+        operation["operation_status"] = "completed"
+        await database_call(prompt_container.replace_item,
+            item=operation_id, body=operation)
     except CosmosHttpResponseError:
         logging.exception("Cosmos DB error while deleting prompts")
         return response(False, "Server error", 500)
 
-    return response(True, f"{len(prompts)} prompts deleted")
+    return response(True, f"{len(prompt_input.prompt_ids)} prompts deleted")
 
 
 @app.route("utils/get", methods=["post"], auth_level=func.AuthLevel.FUNCTION)

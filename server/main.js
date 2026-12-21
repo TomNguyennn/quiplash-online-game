@@ -124,6 +124,10 @@ function attachGame(io, options = {}) {
           }
           return;
         }
+        if (state.roomClosedAt) {
+          acknowledge(failure('This room has closed.', 410));
+          return;
+        }
         if (state.pendingScorePersistence) {
           if (state.pendingScorePersistence.operation.id !== operation.id) {
             acknowledge(failure('Final scores are still being saved.', 409));
@@ -606,6 +610,9 @@ function attachGame(io, options = {}) {
       if (typeof ack !== 'function') return;
       const username = socket.data.username;
       if (!username) return ack(failure('Log in first.', 401));
+      if (state.submittedPrompts.filter(prompt => prompt.username === username).length >= 4) {
+        return ack(failure('This game already has four prompts from you.', 409));
+      }
       const submittedGame = state;
       try {
         const result = await promptService.submitPrompt({ username, text, tags, idempotencyKey });
@@ -624,6 +631,7 @@ function attachGame(io, options = {}) {
       if (typeof options === 'function') { ack = options; options = {}; }
       if (typeof ack !== 'function') return;
       if (!isAdmin(socket, state) || advancing) return ack(failure('Only the available host can start the game.', 403));
+      if (state.roomReadyForNewGame === false) return ack(failure('This room is ending; create a new room.', 410));
       if (state.phase !== 'lobby' || state.players.some(player => !player.submitted)) return ack(failure('Every player must submit a prompt before starting.', 400));
       advancing = true;
       let preparationDeferred = false;

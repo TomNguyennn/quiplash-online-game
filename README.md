@@ -73,6 +73,8 @@ Prompt creation stores a keyed pending operation in the prompt partition before 
 
 Prompt moderation also requires an idempotency key. It stores a fingerprinted operation in the prompt partition, renews an ETag-conditional lease while calling Content Safety, and caches the completed result. `POST prompt/moderate/status` reports progress and resumes work after a lease expires.
 
+Prompt deletion is an admin-only response to a player request or a reported prompt; ordinary prompt creation does not invoke moderation. Set a separate `PROMPT_ADMIN_SECRET` of at least 32 bytes in the Function App settings and keep it out of Node and the browser. An admin calls `POST prompt/delete/preview` with a username and the Function key plus `X-Quiplash-Admin-Secret`, reviews the returned prompt IDs, then calls `POST prompt/delete` with that username, `prompt-ids` (up to 100 IDs per request), and a stable `Idempotency-Key`. Retries use the same IDs and key, so they cannot remove prompts created after the preview. Keep the reviewed ID list until the deletion has completed.
+
 ### Local configuration
 
 ```env
@@ -137,3 +139,5 @@ Before `apply`, pause account and score writes, verify a restorable backup, and 
 ```
 
 Pause room writes before `apply`. Once the copy is verified, switch the Node runtime settings to `RoomsContainerName=rooms_by_id` and `RoomPartitionKeyPath=/roomId`. Keep the original container unchanged until acceptance is complete. Do not enable multiple GAE instances until managed Redis and live cross-instance game recovery have passed.
+
+After the player partition cutover, each final-score award is saved as a permanent item in the player's normalized-username partition in the same transaction as the player's running totals. Existing `score_awards` entries remain as legacy replay records. Rooms stop accepting new games after 24 hours or when their snapshot reaches the new-game size budget. A game already underway may finish; an inactive game closes after 30 minutes. Closed rooms retain receipts for 24 hours through TTL. Historical per-game scores remain in the award items, while older records that stored only a fingerprint cannot supply a past per-game score.

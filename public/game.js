@@ -140,7 +140,7 @@ var app = new Vue({
                 const response = error ? { ok: false, message: 'Request timed out. Please retry.' } : result;
                 const changedInputConflict = response?.message?.includes('different input');
                 const definitiveClientError = response?.statusCode >= 400 && response.statusCode < 500 && response.statusCode !== 409;
-                if (!error && (response?.ok && response?.status !== 'pending' || definitiveClientError || changedInputConflict)) {
+                if (!error && (response?.ok || definitiveClientError || changedInputConflict)) {
                     sessionStorage.removeItem(operation.storageKey);
                 }
                 callback(response);
@@ -210,6 +210,7 @@ var app = new Vue({
                     this.roomJoined = true;
                     this.authenticated = true;
                     this.roomMessage = '';
+                    this.gameMessage = '';
                     this.resumeRoundOperation();
                 });
             } catch { this.roomMessage = 'Could not reach the room service. Please retry.'; }
@@ -282,7 +283,9 @@ function connect() {
             const response = await fetch('/auth/session', { signal: AbortSignal.timeout(10000) });
             if (!response.ok) {
                 app.recoveryPending = false;
-                app.recoveryMessage = 'Your session expired. Log in to rejoin.';
+                app.recoveryMessage = response.status === 401
+                    ? (app.roomCode ? 'Your session expired. Log in to rejoin.' : '')
+                    : 'Session recovery failed. Please retry.';
                 return;
             }
             if (app.hasQuit) return;
@@ -299,6 +302,7 @@ function connect() {
                     app.roomJoined = true;
                     app.authenticated = true;
                     app.recoveryMessage = '';
+                    app.gameMessage = '';
                     app.roomMessage = '';
                     app.resumeRoundOperation();
                 });
@@ -309,6 +313,7 @@ function connect() {
                 app.authenticated = Boolean(result.ok);
                 if (!result.ok) app.authMessage = result.message;
                 app.recoveryMessage = result.ok ? '' : result.message || 'Session recovery failed.';
+                if (result.ok) app.gameMessage = '';
             });
         } catch {
             app.recoveryPending = false;
