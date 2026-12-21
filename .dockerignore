@@ -1,0 +1,10 @@
+.git
+.env
+.venv
+.python-packages
+node_modules
+npm-debug.log
+.migration-backups
+Quiplashnn1c23
+test
+*.dev

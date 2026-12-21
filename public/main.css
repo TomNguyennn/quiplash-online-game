@@ -415,3 +415,6 @@ dialog::backdrop { background:#25153ab8; }
 .confetti i:nth-child(3n) { background:#9d65eb; } .confetti i:nth-child(3n + 1) { background:#ffb340; }
 @keyframes confetti-fall { from { transform:translateY(0) rotate(0); opacity:1; } to { transform:translateY(550px) rotate(540deg); opacity:0; } }
 @media(prefers-reduced-motion:reduce) { .confetti { display:none; } }
+
+.player-controls { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:12px; }
+.player-controls .player-identity { margin:0; }

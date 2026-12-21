@@ -5,24 +5,37 @@
         <header class="game-header">
             <img class="logo" src="/static/assets/Screenshot%202026-12-04%20045433.png" alt="Quiplash by Tom">
             <span>By Tom</span>
-            <p v-if="authenticated" class="player-identity">Playing as <strong>{{username}}</strong></p>
+            <div v-if="authenticated" class="player-controls"><p class="player-identity">Playing as <strong>{{username}}</strong></p><button class="button secondary" @click="quitGame">Quit game</button></div>
         </header>
-        <div v-if="!connected" class="card">
+        <p v-if="recoveryPending || recoveryMessage" class="status" role="status" aria-live="polite">{{recoveryPending ? 'Restoring your session and room…' : recoveryMessage}}</p>
+        <section v-if="hasQuit" class="card login-card"><h2>You left the game</h2><button class="button primary" @click="joinAgain">Join again</button></section>
+        <div v-else-if="!connected" class="card">
             <p>Connecting to game server…</p>
         </div>
-        <main v-else><dialog ref="confirmDialog" @close="earlyWarning = false"><h2>Reveal results early?</h2><p>{{game.votingProgress ? game.votingProgress.eligible - game.votingProgress.cast : 0}} votes are still missing.</p><button class="button secondary" @click="$refs.confirmDialog.close()">Keep waiting</button><button :disabled="pending" class="button primary" @click="confirmReveal">Reveal results</button></dialog>
+        <main v-else><dialog ref="confirmDialog" @close="earlyWarning = false"><h2>Reveal results early?</h2><p>{{game.votingProgress ? game.votingProgress.eligible - game.votingProgress.cast : 0}} votes are still missing.</p><button class="button secondary" @click="$refs.confirmDialog.close()">Keep waiting</button><button :disabled="isPending('game:advance')" class="button primary" @click="confirmReveal">{{isPending('game:advance') ? 'Saving…' : 'Reveal results'}}</button></dialog>
             <section v-if="!authenticated" class="card login-card">
                 <p class="eyebrow">JOIN THE GAME</p>
                 <h2>Welcome in</h2>
                 <form @submit.prevent="login">
                     <label>Username<input v-model.trim="username" @input="authMessage = ''" minlength="5" maxlength="12" required
                             autocomplete="username"></label>
-                    <label>Password<input v-model="password" @input="authMessage = ''" type="password" minlength="8" maxlength="12" required
+                    <label>Password<input v-model="password" @input="authMessage = ''" type="password" minlength="8" maxlength="128" required
                             autocomplete="current-password"></label>
-                    <div class="button-row"><button class="button primary" type="submit">Log in</button><button
-                            class="button secondary" type="button" @click="register">Create account</button></div>
+                    <div class="button-row"><button class="button primary" type="submit" :disabled="authPending">{{authPending ? 'Signing in…' : 'Log in'}}</button><button
+                            class="button secondary" type="button" @click="register" :disabled="authPending">{{authPending ? 'Please wait…' : 'Create account'}}</button></div>
                 </form>
                 <p v-if="authMessage" class="status" role="alert">{{authMessage}}</p>
+            </section>
+            <section v-else-if="!roomJoined" class="card login-card welcome-card">
+                <p class="eyebrow">WELCOME TO QUIPLASH</p>
+                <h2>Play together</h2>
+                <p class="intro">Create a room or join one with a six-character code. Players submit funny prompts, answer prompts from other players, then vote for the funniest answers. The room host starts each round and reveals the results.</p>
+                <div class="button-row"><button class="button primary" :disabled="roomPending" @click="createRoom">{{roomPending ? 'Creating room…' : 'Create a room'}}</button></div>
+                <form @submit.prevent="joinRoom" class="prompt-form">
+                    <label>Room code<input v-model.trim="roomCodeInput" minlength="6" maxlength="6" autocapitalize="characters" autocomplete="off" required></label>
+                    <button class="button secondary" :disabled="roomPending" type="submit">{{roomPending ? 'Joining room…' : 'Join a room'}}</button>
+                </form>
+                <p v-if="roomMessage" class="status" role="status">{{roomMessage}}</p>
             </section>
             <div v-else class="game-layout" :class="{ 'final-layout': game.phase === 'game-over' }">
                 <dialog v-if="game.phase === 'game-over'" ref="podiumDialog" class="podium-dialog" aria-labelledby="podium-title" @cancel.prevent="closeCelebration">
@@ -47,10 +60,10 @@
                                     placeholder="What would a pigeon put on its résumé?" required></label>
                             <label>Tags <span class="muted">(comma separated)</span><input v-model="promptTags"
                                     placeholder="silly, animals" required></label>
-                            <button class="button primary" type="submit">Submit prompt</button>
+                            <button class="button primary" type="submit" :disabled="isPending('prompt:submit')">{{isPending('prompt:submit') ? 'Saving prompt…' : 'Submit prompt'}}</button>
                         </form>
                         <div v-if="game.phase === 'lobby' && game.admin === username" class="host-actions"><button class="button primary"
-                                @click="startGame" :disabled="pending || game.players.length < 3">Start game</button><span>At least
+                                @click="startGame" :disabled="isPending('game:start') || game.players.length < 3">{{isPending('game:start') ? 'Preparing round…' : 'Start game'}}</button><span>At least
                                 3 players; {{game.players.length}} joined.</span></div>
                     </div>
                     <div v-if="game.phase === 'answers'" class="prompt-list">
@@ -59,7 +72,7 @@
                             @submit.prevent="submitAnswer(prompt.id)" class="task-card">
                             <h3>{{prompt.text}}</h3><textarea v-model="answers[prompt.id]" maxlength="500" rows="3"
                                 placeholder="Write your funniest answer…" required></textarea><button
-                                class="button primary" :disabled="pending" type="submit">Submit answer</button>
+                                class="button primary" :disabled="isPending('answer:submit', { promptId: prompt.id })" type="submit">{{isPending('answer:submit', { promptId: prompt.id }) ? 'Saving answer…' : 'Submit answer'}}</button>
                         </form>
                         <p v-if="!privateState.prompts.length" class="muted">Your answers are in. Waiting for the
                             others…</p>
@@ -68,7 +81,7 @@
                         <p class="eyebrow">PICK THE FUNNIEST ANSWER</p><p>{{game.votingProgress.cast}} of {{game.votingProgress.eligible}} eligible people voted</p><p v-if="privateState.hasVoted">Vote recorded. Waiting for the host.</p><p v-else-if="game.prompt.answerers.includes(username)">This is your prompt. Enjoy the votes!</p>
                         <h3>{{game.prompt.text}}</h3>
                         <button v-for="answer in game.prompt.answers" :key="answer.id" class="answer-choice"
-                            :disabled="privateState.hasVoted || pending || game.prompt.answerers.includes(username)"
+                            :disabled="privateState.hasVoted || isPending('vote:submit', { promptId: game.prompt.id }) || game.prompt.answerers.includes(username)"
                             @click="vote(answer.id)">{{answer.text}}</button>
                     </section>
                     <section v-if="game.phase === 'results' && game.prompt" class="task-card">
@@ -93,11 +106,11 @@
                         <p v-for="entry in sortedScoreEntries" :key="entry.username" class="score-row"><span>{{entry.rank}}. {{entry.username}}</span><strong>{{entry.score}} pts</strong></p>
                     </section>
                     <div v-if="game.admin === username && game.phase !== 'lobby'" class="host-actions"><button
-                            class="button primary" @click="advance">{{game.phase === 'game-over' ? 'Go back to lobby' :
+                            class="button primary" @click="advance" :disabled="isPending('game:advance')">{{isPending('game:advance') ? (game.phase === 'results' && game.round === 3 ? 'Saving scores…' : 'Saving…') : game.phase === 'game-over' ? 'Go back to lobby' :
                             advanceLabel}}</button></div>
                     <p v-if="game.phase !== 'game-over'" v-for="item in game.cancelled" :key="item.text">Cancelled: {{item.text}} — {{item.reason}}</p>
-                    <p v-for="person in game.participants" :key="person.username" v-if="game.phase !== 'game-over' && !person.connected">{{person.username}}: {{person.inactive ? 'Inactive' : 'Reconnecting (30 seconds)'}} </p>
-                    <button v-if="game.admin === username && game.phase === 'scores'" @click="endGame">End game if fewer than three players remain</button>
+                    <p v-for="person in game.participants" :key="person.username" v-if="game.phase !== 'game-over' && !person.connected">{{person.username}}: {{person.inactive ? 'Inactive' : 'Reconnecting (5 minutes)'}} </p>
+                    <button v-if="game.admin === username && game.phase === 'scores'" @click="endGame" :disabled="isPending('game:end')">{{isPending('game:end') ? 'Saving scores…' : 'End game if fewer than three players remain'}}</button>
                     <p v-if="game.phase !== 'game-over' && game.promptNotice">{{game.promptNotice}}</p>
                     <section v-if="game.promptShortage" role="status">
                         <p>{{game.promptShortage.message}}</p>

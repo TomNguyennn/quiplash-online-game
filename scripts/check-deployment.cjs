@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const WebSocket = require('ws');
 const baseUrl = 'https://comp3207-quiplash-516020.nw.r.appspot.com';
 
 async function checkPages() {
@@ -11,9 +12,11 @@ async function checkPages() {
   }
 }
 
-function checkSocket() {
+function checkSocket(origin, expectedStatus = 101) {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(baseUrl.replace('https:', 'wss:') + '/socket.io/?EIO=4&transport=websocket');
+    const socket = new WebSocket(baseUrl.replace('https:', 'wss:') + '/socket.io/?EIO=4&transport=websocket', {
+      headers: { Origin: origin },
+    });
     const timeout = setTimeout(() => finish(new Error('Socket.IO handshake timed out')), 30000);
     function finish(error) {
       clearTimeout(timeout);
@@ -21,18 +24,27 @@ function checkSocket() {
       if (error) reject(error);
       else resolve();
     }
-    socket.addEventListener('error', () => finish(new Error('WebSocket connection failed')));
-    socket.addEventListener('message', ({ data }) => {
-      if (data.startsWith('0')) socket.send('40');
-      if (data.startsWith('40')) finish();
+    socket.on('unexpected-response', (_request, response) => {
+      finish(response.statusCode === expectedStatus ? null : new Error(`Expected HTTP ${expectedStatus}; received ${response.statusCode}`));
+    });
+    socket.on('error', error => {
+      finish(new Error(`WebSocket connection failed: ${error.message}`));
+    });
+    socket.on('open', () => {
+      if (expectedStatus !== 101) finish(new Error(`Expected HTTP ${expectedStatus}; origin was accepted`));
+    });
+    socket.on('message', data => {
+      if (data.toString().startsWith('0')) socket.send('40');
+      if (data.toString().startsWith('40')) finish();
     });
   });
 }
 
 async function main() {
   await checkPages();
-  await checkSocket();
-  console.log('Secure Socket.IO handshake passed.');
+  await checkSocket(new URL(baseUrl).origin);
+  await checkSocket('https://invalid.example', 400);
+  console.log('Allowed and rejected Socket.IO Origin checks passed.');
 }
 
 main().catch(error => {

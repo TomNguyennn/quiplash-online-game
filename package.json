@@ -1,25 +1,37 @@
 {
-  "name": "ecsexample",
+  "name": "quiplash-by-tom",
   "version": "1.0.0",
-  "description": "ECS Example Game",
+  "description": "Quiplash by Tom multiplayer party game",
+  "private": true,
   "main": "app.js",
   "engines": {
     "node": "26.x"
   },
   "scripts": {
-    "start": "node app.js",
-    "test": "node --test",
-    "gdeploy": "gcloud app deploy app.yaml --project=comp3207-quiplash-516020",
+    "players:open": "node scripts/open-players.cjs",
+    "start": "node scripts/start.js",
+    "start:container": "node scripts/start.js",
+    "deploy:preflight": "node scripts/deployment-preflight.cjs",
+    "test": "node --require ./scripts/node-test-env.cjs --test",
+    "gdeploy": "npm run deploy:preflight && gcloud app deploy app.yaml --project=comp3207-quiplash-516020",
     "hdeploy": "git push heroku master"
   },
   "author": "Oli Bills",
   "license": "ECS",
   "dependencies": {
-    "@google-cloud/secret-manager": "^8.0.0",
+    "@azure/cosmos": "^4.10.4",
+    "@google-cloud/secret-manager": "^8.1.1",
+    "@socket.io/redis-adapter": "^8.3.0",
+    "cookie": "^2.0.2",
     "dotenv": "^18.0.8",
     "ejs": "^3.1.10",
     "express": "^4.22.3",
+    "jsonwebtoken": "^9.0.3",
     "openai": "^5.23.2",
+    "redis": "^6.4.0",
     "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.2"
   }
 }

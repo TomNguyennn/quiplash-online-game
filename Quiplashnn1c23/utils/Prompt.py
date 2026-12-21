@@ -26,11 +26,19 @@ class PromptCreateInput(BaseModel):
 
 
 class PromptModerateInput(BaseModel):
-    prompt_ids: list[str] = Field(alias="prompt-ids")
+    prompt_ids: list[str] = Field(alias="prompt-ids", max_length=100)
 
 
 class PromptDeleteInput(BaseModel):
     username: str
+    prompt_ids: list[str] = Field(alias="prompt-ids", min_length=1, max_length=100)
+
+    @field_validator("prompt_ids")
+    @classmethod
+    def unique_prompt_ids(cls, prompt_ids):
+        if any(not prompt_id.strip() for prompt_id in prompt_ids) or len(set(prompt_ids)) != len(prompt_ids):
+            raise ValueError("Prompt IDs must be nonempty and unique")
+        return prompt_ids
 
 
 class PromptFilterInput(BaseModel):

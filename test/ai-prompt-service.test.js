@@ -52,3 +52,23 @@ test('generates and filters prompts through Azure OpenAI', async () => {
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+for (const missing of ['AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_ENDPOINT',
+  'AZURE_OPENAI_API_VERSION', 'AZURE_OPENAI_MODEL']) {
+  test('reports missing ' + missing, async context => {
+    for (const name of ['AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_ENDPOINT',
+      'AZURE_OPENAI_API_VERSION', 'AZURE_OPENAI_MODEL']) {
+      const original = process.env[name];
+      context.after(() => {
+        if (original === undefined) delete process.env[name];
+        else process.env[name] = original;
+      });
+      process.env[name] = name === 'AZURE_OPENAI_ENDPOINT'
+        ? 'https://example.openai.azure.com' : 'test-value';
+    }
+    delete process.env[missing];
+    const result = await generatePrompts(1);
+    assert.equal(result.ok, false);
+    assert.equal(result.message, 'Azure OpenAI request failed: ' + missing + ' is not configured');
+  });
+}

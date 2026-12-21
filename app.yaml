@@ -1,13 +1,10 @@
 # Use NodeJS on flexible app engine
-runtime: nodejs
+runtime: custom
 env: flex
 service: default
 
-runtime_config:
-  operating_system: "ubuntu24"
-  runtime_version: "26"
-
 network:
+  name: default
   session_affinity: true
 
 skip_files:
@@ -16,23 +13,41 @@ skip_files:
   - ^\.env.*
   - ^.*\.env$
   - ^\.(aws|codex|agents|azurite|venv)/.*
+  - ^\.migration-backups/.*
   - ^Quiplashnn1c23/.*
   - ^test/.*
 
-# Only use one instance
 manual_scaling:
-  instances: 1
+  instances: 2
+
+readiness_check:
+  path: "/healthz"
+  check_interval_sec: 5
+  timeout_sec: 4
+  failure_threshold: 2
+  success_threshold: 2
+
+liveness_check:
+  path: "/healthz"
+  check_interval_sec: 30
+  timeout_sec: 4
+  failure_threshold: 4
+  success_threshold: 2
 
 # Use low resources during development and testing
 resources:
   cpu: 1
-  memory_gb: 0.5
+  memory_gb: 1
   disk_size_gb: 10
 
 env_variables:
+  NODE_ENV: "production"
+  SECRET_MANAGER_BINDINGS: '{"SESSION_JWT_SECRET":"projects/comp3207-quiplash-516020/secrets/SESSION_JWT_SECRET","SERVICE_IDENTITY_SECRET":"projects/comp3207-quiplash-516020/secrets/SERVICE_IDENTITY_SECRET","AZURE_FUNCTION_API_KEY":"projects/comp3207-quiplash-516020/secrets/azure-function-api-key","AZURE_OPENAI_API_KEY":"projects/comp3207-quiplash-516020/secrets/azure-openai-api-key","AZURE_COSMOS_DB_CONNECTION_STRING":"projects/comp3207-quiplash-516020/secrets/AZURE_COSMOS_DB_CONNECTION_STRING","REDIS_URL":"projects/comp3207-quiplash-516020/secrets/REDIS_URL"}'
+  DATABASE_NAME: "quiplash"
+  RoomsContainerName: "rooms_by_id"
+  RoomPartitionKeyPath: "/roomId"
+  APP_ORIGIN: "https://comp3207-quiplash-516020.nw.r.appspot.com"
   AZURE_FUNCTIONS_ENDPOINT: "https://quiplash-of-tom-eke6dxcphfb9cpc6.francecentral-01.azurewebsites.net"
-  AZURE_FUNCTION_API_KEY_SECRET_VERSION: "projects/1035383532230/secrets/azure-function-api-key/versions/1"
   AZURE_OPENAI_ENDPOINT: "https://quiplash-prompt-generator.openai.azure.com/"
   AZURE_OPENAI_MODEL: "gpt-5.4-nano"
-  AZURE_OPENAI_API_VERSION: "2024-12-01-preview"
-  AZURE_OPENAI_API_KEY_SECRET_VERSION: "projects/1035383532230/secrets/azure-openai-api-key/versions/1"
+  AZURE_OPENAI_API_VERSION: "2025-04-01-preview"

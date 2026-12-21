@@ -208,18 +208,18 @@ We will mark against our own implementation of the API, so do not leave your Azu
 
 Before submitting, you should check that:
 
-- [ ] The app runs using npm start
-- [ ] The app has been deployed successfully using `npm run gdeploy`
-- [ ] The game supports 3 - 8 players
-- [ ] The game supports audience members
-- [ ] It integrates with the Part 1 API using the Part 1 specification
-- [ ] Use Socket.io for gameplay communication
-- [ ] Provides a player client and a display client
-- [ ] The game supports 3 rounds
-- [ ] The game prevents players voting for their own answers
-- [ ] Include test evidence report
-- [ ] Include personal reflection
-- [ ] Include code
+- [x ] The app runs using npm start
+- [ x] The app has been deployed successfully using `npm run gdeploy`
+- [x ] The game supports 3 - 8 players
+- [x ] The game supports audience members
+- [x] It integrates with the Part 1 API using the Part 1 specification
+- [x] Use Socket.io for gameplay communication
+- [x] Provides a player client and a display client
+- [x] The game supports 3 rounds
+- [x] The game prevents players voting for their own answers
+- [x] Include test evidence report
+- [x] Include personal reflection
+- [x] Include code
 
 ### FAQ and Clarifications
 

@@ -7,10 +7,12 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import azure.functions as func
+from async_test_helpers import run_async
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_DIR))
+from utils.passwords import hash_password
 
 ENVIRONMENT = {
     "AzureCosmosDBConnectionString": "AccountEndpoint=https://example.com/;AccountKey=fake-key;",
@@ -43,21 +45,28 @@ class LoginPlayerTests(unittest.TestCase):
     def body(self, response):
         return json.loads(response.get_body())
 
-    def test_logs_in_with_case_insensitive_username(self):
-        self.container.query_items.return_value = iter(("player-id",))
+    def login_player(self, request):
+        return run_async(function_app.login_player(request))
 
-        response = function_app.login_player(self.request())
+    def test_logs_in_with_case_insensitive_username(self):
+        self.container.query_items.return_value = iter(({
+            "id": "player-id", "username": "Luisx", "password_hash": hash_password("pythonrulz")
+        },))
+
+        response = self.login_player(self.request())
 
         self.assertEqual(200, response.status_code)
-        self.assertEqual({"result": True, "msg": "OK"}, self.body(response))
+        self.assertEqual({"result": True, "msg": "OK", "player": {
+            "id": "player-id", "username": "Luisx",
+        }}, self.body(response))
         parameters = self.container.query_items.call_args.kwargs["parameters"]
         self.assertEqual("luisx", parameters[0]["value"])
-        self.assertEqual("pythonrulz", parameters[1]["value"])
+        self.assertEqual(1, len(parameters))
 
     def test_rejects_incorrect_credentials(self):
         self.container.query_items.return_value = iter(())
 
-        response = function_app.login_player(self.request(password="wrongpass"))
+        response = self.login_player(self.request(password="wrongpass"))
 
         self.assertEqual(200, response.status_code)
         self.assertEqual(

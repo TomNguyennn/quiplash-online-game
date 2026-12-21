@@ -7,7 +7,9 @@ const attachGame = require('../server/main');
 test('auth service reads API results without a backend key', async () => {
   const originalFetch = global.fetch;
   const originalEndpoint = process.env.BACKEND;
+  const originalAzureEndpoint = process.env.AZURE_FUNCTIONS_ENDPOINT;
   process.env.BACKEND = 'http://localhost:8181/';
+  process.env.AZURE_FUNCTIONS_ENDPOINT = 'http://localhost:8181/';
   global.fetch = async (url, options) => {
     assert.equal(url, 'http://localhost:8181/player/login');
     assert.equal(Object.hasOwn(options.headers, 'x-functions-key'), false);
@@ -23,6 +25,8 @@ test('auth service reads API results without a backend key', async () => {
   } finally {
     global.fetch = originalFetch;
     if (originalEndpoint === undefined) delete process.env.BACKEND; else process.env.BACKEND = originalEndpoint;
+    if (originalAzureEndpoint === undefined) delete process.env.AZURE_FUNCTIONS_ENDPOINT;
+    else process.env.AZURE_FUNCTIONS_ENDPOINT = originalAzureEndpoint;
   }
 });
 

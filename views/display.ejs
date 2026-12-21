@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<%- include('header'); -%>
+<link rel="stylesheet" href="/static/display.css">
+<main id="display" class="game-shell display-shell" data-join-url="<%= joinUrl %>">
+  <header class="game-header"><h1>Quiplash by Tom</h1><p>Join at: <a :href="joinUrl">{{joinUrl}}</a></p></header>
+  <form v-if="!game" class="card" @submit.prevent="joinRoom"><label>Room code<input v-model.trim="roomCode" minlength="6" maxlength="6" required></label><button class="button primary" :disabled="joining">{{joining ? 'Joining…' : 'Show this room'}}</button><p v-if="message" role="alert">{{message}}</p></form>
+  <p v-if="!connected" role="status">{{game ? 'Reconnecting—display may be out of date' : 'Connecting to game…'}}</p>
+  <template v-if="game">
+    <p class="eyebrow">Room {{roomCode}}</p>
+    <section v-if="game.phase === 'lobby'" class="card">
+      <h2>Waiting for players</h2><p>{{game.players.length}} players · {{game.audienceCount}} audience members</p>
+      <p v-for="player in game.players" :key="player.username">{{player.username}} <span v-if="player.username === game.admin">· Host</span> <span v-if="!player.connected">· Disconnected</span></p>
+      <p>Submit prompts on your own device. The host starts the game.</p>
+    </section>
+    <section v-if="game.phase === 'answers'" class="card">
+      <h2>Round {{game.round}} · Answers being received</h2>
+      <p v-for="player in game.players" :key="player.username">{{player.username}}: {{answerStatus(player)}} <span v-if="!player.connected">· {{player.inactive ? 'Inactive' : 'Disconnected'}}</span></p>
+    </section>
+    <section v-if="game.prompt" class="card">
+      <h2>Round {{game.round}} · {{game.phase === 'results' ? 'Voting results' : 'Vote on your device'}}</h2>
+      <h3>{{game.prompt.text}}</h3>
+      <div class="display-answers"><article v-for="answer in game.prompt.answers" :key="answer.label" class="card">
+        <h3>{{answer.label}}</h3><p>{{answer.text}}</p>
+        <p v-if="game.phase === 'results'">{{answer.username}} · {{answer.votes}} votes · {{answer.points}} points</p>
+      </article></div>
+      <p v-if="game.phase === 'voting'">{{game.prompt.cast}} of {{game.prompt.eligible}} votes received</p>
+    </section>
+    <section v-if="['scores', 'game-over'].includes(game.phase)" class="card">
+      <h2>{{game.phase === 'game-over' ? 'Final results' : 'Leaderboard'}}</h2>
+      <template v-if="game.phase === 'game-over'">
+        <h3>Winners: {{game.winners.join(', ')}}</h3>
+        <div class="display-answers"><article v-for="group in podium" :key="group.rank" class="card"><h3>Rank {{group.rank}}</h3><p v-for="entry in group.entries" :key="entry.username">{{entry.username}} · {{entry.score}} points</p></article></div>
+      </template>
+      <p v-for="entry in game.standings" :key="entry.username" class="score-row"><span>{{entry.rank}}. {{entry.username}}</span><strong>{{entry.score}}</strong></p>
+    </section>
+    <aside class="card" v-if="game.phase !== 'game-over'"><h2>Prompt suggestions · {{game.submissionCount}}</h2><p v-for="(count, username) in game.submissions" :key="username">{{username}}: {{count}}</p><p v-if="!game.submissionCount">No suggestions yet.</p></aside>
+  </template>
+</main>
+<script src="/socket.io/socket.io.js"></script><script src="https://cdn.jsdelivr.net/npm/vue@2/dist/vue.js"></script><script src="/static/display.js"></script>
+</body></html>
